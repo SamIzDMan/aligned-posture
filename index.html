@@ -185,13 +185,22 @@
 
                 <!-- Calibration Overlay -->
                 <div class="calib-overlay hidden" id="calib-overlay">
-                  <strong style="font-size: var(--text-lg);">Sit tall &amp; hold steady</strong>
-                  <p style="font-size: var(--text-sm); color: #c4cfca;">
+                  <strong style="font-size: var(--text-lg);" id="calib-step-title">Step 1 of 2: Sit tall &amp; hold steady</strong>
+                  <p style="font-size: var(--text-sm); color: #c4cfca;" id="calib-step-desc">
                     Locking your personal upright baseline...
                   </p>
                   <div class="calib-bar-track">
                     <div class="calib-bar-fill" id="calib-bar-fill"></div>
                   </div>
+                  <button
+                    type="button"
+                    class="pill-btn hidden"
+                    id="calib-skip-btn"
+                    style="background: rgba(255,255,255,0.14); color: #fff; border-color: rgba(255,255,255,0.28);"
+                    data-testid="button-calib-skip"
+                  >
+                    Skip Step 2 (Use Upright Only)
+                  </button>
                 </div>
 
                 <!-- Empty / Start State -->
@@ -372,6 +381,28 @@
               </div>
               <div class="card-body">
                 <div class="settings-grid">
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <span class="setting-title">Auto-Adapt Position</span>
+                      <span class="setting-desc">Continuously recalibrates if you move your chair or laptop</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="toggle-autoadapt" checked data-testid="toggle-autoadapt" />
+                      <span class="switch-slider"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <span class="setting-title">Enhanced Front Depth (Local AI)</span>
+                      <span class="setting-desc" id="depth-status-desc">Runs Depth Anything V2 locally (~30 MB, WebGPU/WASM)</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="toggle-depth" data-testid="toggle-depth" />
+                      <span class="switch-slider"></span>
+                    </label>
+                  </div>
+
                   <div class="setting-row">
                     <div class="setting-text">
                       <span class="setting-title">Gentle Chime</span>

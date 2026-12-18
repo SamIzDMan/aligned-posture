@@ -584,6 +584,8 @@ function extractFrontFeatures(lm, worldLm) {
   const rMouth = lm[10];
   const lSh = lm[11];
   const rSh = lm[12];
+  const lElb = lm[13];
+  const rElb = lm[14];
   if (!nose || !lSh || !rSh) return null;
 
   const shMidX = (lSh.x + rSh.x) / 2;
@@ -609,6 +611,20 @@ function extractFrontFeatures(lm, worldLm) {
   // 3) Neck space / shoulder shrug ratio (catches shoulders creeping up toward ears from stress)
   const neckSpaceRatio = (shMidY - earMidY) / shoulderWidth;
 
+  // 4) Chest openness / upper-arm rounding (shoulder -> armpit -> elbow)
+  const elbowsVisible =
+    lElb && rElb && (lElb.visibility ?? 0) > 0.35 && (rElb.visibility ?? 0) > 0.35;
+  const elbowSpanRatio = elbowsVisible
+    ? Math.hypot(rElb.x - lElb.x, rElb.y - lElb.y) / shoulderWidth
+    : null;
+  // In 3D world coords, shoulders rolling forward relative to elbows makes (elbowZ - shoulderZ) larger
+  let shoulderRollCm = null;
+  if (elbowsVisible && worldLm && worldLm[11] && worldLm[12] && worldLm[13] && worldLm[14]) {
+    const shZ = (worldLm[11].z + worldLm[12].z) / 2;
+    const elbZ = (worldLm[13].z + worldLm[14].z) / 2;
+    shoulderRollCm = (elbZ - shZ) * 100;
+  }
+
   let forwardDepthCm = null;
   if (worldLm && worldLm[0] && worldLm[11] && worldLm[12]) {
     const shMidZ = (worldLm[11].z + worldLm[12].z) / 2;
@@ -628,6 +644,8 @@ function extractFrontFeatures(lm, worldLm) {
     eyeToShoulderRatio,
     headPitchRatio,
     neckSpaceRatio,
+    elbowSpanRatio,
+    shoulderRollCm,
     forwardDepthCm,
     localDepthGap: state.depthReady ? state.latestDepthGap : null,
     shoulderTiltDeg,
@@ -714,6 +732,8 @@ function averageSamples(samples, view) {
       eyeToShoulderRatio: avg('eyeToShoulderRatio'),
       headPitchRatio: avg('headPitchRatio'),
       neckSpaceRatio: avg('neckSpaceRatio'),
+      elbowSpanRatio: avg('elbowSpanRatio'),
+      shoulderRollCm: avg('shoulderRollCm'),
       forwardDepthCm: avg('forwardDepthCm'),
       localDepthGap: avg('localDepthGap'),
       shoulderTiltDeg: avg('shoulderTiltDeg'),
@@ -956,14 +976,30 @@ function evaluatePosture(lm, worldLm, nowMs) {
     const headDropPenalty = elevDrop > 0.04 ? clamp((elevDrop - 0.03) * 165 * sensMult * pitchFactor, 0, 46) : 0;
     const headScore = clamp(100 - headDropPenalty * 1.9, 8, 100);
 
-    // 3. Shoulder Level & Shrug Tension (tilt + shoulders creeping up toward ears)
+    // 3. Shoulders, Chest Rounding & Tension (tilt + shrug + rolled-in upper arms)
     const tiltDelta = Math.max(0, f.shoulderTiltDeg - Math.max(3, base.shoulderTiltDeg));
-    const tiltPenalty = clamp(tiltDelta * 2.6 * sensMult, 0, 18);
+    const tiltPenalty = clamp(tiltDelta * 2.4 * sensMult, 0, 16);
     const baseNeck = base.neckSpaceRatio ?? 0.76;
     const shrugDrop = Math.max(0, (baseNeck - f.neckSpaceRatio) / Math.max(0.2, baseNeck));
-    const shrugPenalty = shrugDrop > 0.07 ? clamp((shrugDrop - 0.05) * 130 * sensMult, 0, 26) : 0;
-    const shoulderTotalPenalty = clamp(tiltPenalty + shrugPenalty, 0, 32);
-    const shoulderScore = clamp(100 - shoulderTotalPenalty * 2.8, 12, 100);
+    const shrugPenalty = shrugDrop > 0.07 ? clamp((shrugDrop - 0.05) * 125 * sensMult, 0, 24) : 0;
+
+    // Rounded shoulders / chest caving in (upper arms pulling inward or shoulders rolling forward in 3D)
+    let chestRoundPenalty = 0;
+    if (f.elbowSpanRatio !== null && base.elbowSpanRatio !== null) {
+      const armPinch = Math.max(0, (base.elbowSpanRatio - f.elbowSpanRatio) / Math.max(0.5, base.elbowSpanRatio));
+      if (armPinch > 0.06) {
+        chestRoundPenalty += clamp((armPinch - 0.05) * 95 * sensMult, 0, 20);
+      }
+    }
+    if (f.shoulderRollCm !== null && base.shoulderRollCm !== null) {
+      const rollExcess = Math.max(0, f.shoulderRollCm - base.shoulderRollCm);
+      if (rollExcess > 1.8) {
+        chestRoundPenalty = Math.max(chestRoundPenalty, clamp((rollExcess - 1.5) * 3.8 * sensMult, 0, 22));
+      }
+    }
+
+    const shoulderTotalPenalty = clamp(tiltPenalty + shrugPenalty + chestRoundPenalty, 0, 36);
+    const shoulderScore = clamp(100 - shoulderTotalPenalty * 2.5, 10, 100);
 
     const score = clamp(100 - (forwardPenalty + headDropPenalty + shoulderTotalPenalty), 4, 100);
 
@@ -972,12 +1008,15 @@ function evaluatePosture(lm, worldLm, nowMs) {
       ? 'Relaxed & back — no forward-head strain detected.'
       : isGlancingDown
       ? 'Glancing down — neck still stacked over shoulders.'
-      : 'Posture aligned — head stacked over shoulders, airway open.';
+      : 'Posture aligned — head stacked over shoulders, chest open.';
 
     if (score < 80) {
       if (forwardPenalty >= headDropPenalty && forwardPenalty >= shoulderTotalPenalty) {
         issue = 'Head too far forward';
         cue = 'Gently glide your chin and head back over your shoulders.';
+      } else if (chestRoundPenalty >= shrugPenalty && chestRoundPenalty >= headDropPenalty && chestRoundPenalty >= 8) {
+        issue = 'Rounded shoulders / closed chest';
+        cue = 'Roll your shoulders back and down to open your chest for fuller breaths.';
       } else if (shrugPenalty >= headDropPenalty && shrugPenalty >= tiltPenalty) {
         issue = 'Shrugged / tense shoulders';
         cue = 'Relax and drop your shoulders away from your ears for deeper breaths.';
@@ -1007,10 +1046,12 @@ function evaluatePosture(lm, worldLm, nowMs) {
             : `-${Math.round(elevDrop * 100)}% drop`,
         },
         {
-          name: 'Shoulders & Tension',
+          name: 'Shoulders & Chest',
           pct: shoulderScore,
           label:
-            shrugPenalty >= 10
+            chestRoundPenalty >= 9
+              ? 'Rounded / caved in'
+              : shrugPenalty >= 10
               ? 'Shrugged / tight'
               : `${f.shoulderTiltDeg.toFixed(1)}° tilt`,
         },
@@ -1151,11 +1192,16 @@ function generateDemoFrame(tSec) {
     lm[10] = { x: 0.5 + eyeHalf * 0.65, y: 0.365 + headDrop + breath, z: -0.12, visibility: 0.95 };
     lm[11] = { x: 0.5 - shW / 2, y: shY - tilt, z: 0, visibility: 0.98 };
     lm[12] = { x: 0.5 + shW / 2, y: shY + tilt, z: 0, visibility: 0.98 };
+    const elbHalf = (shW / 2) * (1.12 - posFwd * 0.16);
+    lm[13] = { x: 0.5 - elbHalf, y: shY + 0.24 - tilt, z: 0.04 + posFwd * 0.05, visibility: 0.9 };
+    lm[14] = { x: 0.5 + elbHalf, y: shY + 0.24 + tilt, z: 0.04 + posFwd * 0.05, visibility: 0.9 };
     lm[23] = { x: 0.39, y: 0.88, z: 0, visibility: 0.65 };
     lm[24] = { x: 0.61, y: 0.88, z: 0, visibility: 0.65 };
 
-    worldLm[11] = { x: -0.18, y: 0.0, z: 0.0, visibility: 0.98 };
-    worldLm[12] = { x: 0.18, y: 0.0, z: 0.0, visibility: 0.98 };
+    worldLm[11] = { x: -0.18, y: 0.0, z: -posFwd * 0.04, visibility: 0.98 };
+    worldLm[12] = { x: 0.18, y: 0.0, z: -posFwd * 0.04, visibility: 0.98 };
+    worldLm[13] = { x: -0.21, y: 0.26, z: 0.02 + posFwd * 0.03, visibility: 0.9 };
+    worldLm[14] = { x: 0.21, y: 0.26, z: 0.02 + posFwd * 0.03, visibility: 0.9 };
     worldLm[0] = { x: 0.0, y: -0.24, z: -(0.14 + posFwd * 0.09 - backAmt * 0.05), visibility: 0.98 };
   } else {
     const posFwd = Math.max(0, forwardAmt);
@@ -1316,6 +1362,8 @@ function renderStage(lm, evalResult) {
     const rEar = toPx(lm[8]);
     const lSh = toPx(lm[11]);
     const rSh = toPx(lm[12]);
+    const lElb = lm[13] && (lm[13].visibility ?? 0) > 0.35 ? toPx(lm[13]) : null;
+    const rElb = lm[14] && (lm[14].visibility ?? 0) > 0.35 ? toPx(lm[14]) : null;
     const shMid = { x: (lSh.x + rSh.x) / 2, y: (lSh.y + rSh.y) / 2 };
 
     ctx.save();
@@ -1339,7 +1387,39 @@ function renderStage(lm, evalResult) {
     ctx.moveTo(lEar.x, lEar.y);
     ctx.lineTo(nose.x, nose.y);
     ctx.lineTo(rEar.x, rEar.y);
+    if (lElb) {
+      ctx.moveTo(lSh.x, lSh.y);
+      ctx.lineTo(lElb.x, lElb.y);
+    }
+    if (rElb) {
+      ctx.moveTo(rSh.x, rSh.y);
+      ctx.lineTo(rElb.x, rElb.y);
+    }
     ctx.stroke();
+
+    // Draw subtle armpit / upper-ribcage anchor points when upper arms are visible
+    if (lElb && rElb) {
+      const lPit = { x: lSh.x + (lElb.x - lSh.x) * 0.32 + (rSh.x - lSh.x) * 0.08, y: lSh.y + (lElb.y - lSh.y) * 0.35 };
+      const rPit = { x: rSh.x + (rElb.x - rSh.x) * 0.32 - (rSh.x - lSh.x) * 0.08, y: rSh.y + (rElb.y - rSh.y) * 0.35 };
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lPit.x, lPit.y);
+      ctx.lineTo(rPit.x, rPit.y);
+      ctx.stroke();
+      ctx.restore();
+      [lElb, rElb].forEach((pt) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+    }
 
     if (lEye && rEye) {
       ctx.save();

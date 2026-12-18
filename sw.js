@@ -1,5 +1,5 @@
 /* sw.js — Lightweight PWA Service Worker for Aligned (Network-First app shell) */
-const CACHE_NAME = 'aligned-pwa-v8';
+const CACHE_NAME = 'aligned-pwa-v9';
 const APP_SHELL = [
   './',
   './index.html',

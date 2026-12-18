@@ -46,41 +46,36 @@
           </div>
 
           <div class="topbar-controls">
-            <div class="mode-switch" role="group" aria-label="Camera angle detection">
+            <div class="export-menu-wrap">
               <button
                 type="button"
-                class="mode-btn"
-                id="mode-auto-btn"
-                data-mode="auto"
-                aria-pressed="true"
-                data-testid="button-mode-auto"
+                class="pill-btn export-trigger-btn"
+                id="export-menu-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                data-testid="button-export-menu"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12" />
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
                 </svg>
-                <span id="auto-mode-label">Auto</span>
+                Export &#9662;
               </button>
-              <button
-                type="button"
-                class="mode-btn"
-                id="mode-front-btn"
-                data-mode="front"
-                aria-pressed="false"
-                data-testid="button-mode-front"
-              >
-                Front
-              </button>
-              <button
-                type="button"
-                class="mode-btn"
-                id="mode-side-btn"
-                data-mode="side"
-                aria-pressed="false"
-                data-testid="button-mode-side"
-              >
-                Side
-              </button>
+              <div class="export-menu hidden" id="export-menu" role="menu">
+                <button type="button" class="export-menu-item" id="export-card-btn" role="menuitem" data-testid="button-export-card">
+                  <span class="export-item-title">Share Card (PNG)</span>
+                  <span class="export-item-sub">Social-ready image with stats &amp; link</span>
+                </button>
+                <button type="button" class="export-menu-item" id="export-pdf-btn" role="menuitem" data-testid="button-export-pdf">
+                  <span class="export-item-title">1-Page Report (PDF)</span>
+                  <span class="export-item-sub">In-depth analysis, chart &amp; episodes</span>
+                </button>
+                <button type="button" class="export-menu-item" id="export-xlsx-btn" role="menuitem" data-testid="button-export-xlsx">
+                  <span class="export-item-title">Full Workbook (Excel)</span>
+                  <span class="export-item-sub">Summary, timeline &amp; episodes (.xlsx)</span>
+                </button>
+              </div>
             </div>
 
             <button
@@ -506,32 +501,6 @@
                 <div class="btn-group">
                   <button type="button" class="pill-btn" id="save-session-btn" data-testid="button-save-session">Save</button>
                   <button type="button" class="pill-btn" id="load-session-btn" data-testid="button-load-session">Load</button>
-                  <div class="export-menu-wrap">
-                    <button
-                      type="button"
-                      class="pill-btn export-trigger-btn"
-                      id="export-menu-btn"
-                      aria-haspopup="menu"
-                      aria-expanded="false"
-                      data-testid="button-export-menu"
-                    >
-                      Export &#9662;
-                    </button>
-                    <div class="export-menu hidden" id="export-menu" role="menu">
-                      <button type="button" class="export-menu-item" id="export-card-btn" role="menuitem" data-testid="button-export-card">
-                        <span class="export-item-title">Share Card (PNG)</span>
-                        <span class="export-item-sub">Social-ready image with stats &amp; link</span>
-                      </button>
-                      <button type="button" class="export-menu-item" id="export-pdf-btn" role="menuitem" data-testid="button-export-pdf">
-                        <span class="export-item-title">1-Page Report (PDF)</span>
-                        <span class="export-item-sub">In-depth analysis, chart &amp; episodes</span>
-                      </button>
-                      <button type="button" class="export-menu-item" id="export-xlsx-btn" role="menuitem" data-testid="button-export-xlsx">
-                        <span class="export-item-title">Full Workbook (Excel)</span>
-                        <span class="export-item-sub">Summary, timeline &amp; episodes (.xlsx)</span>
-                      </button>
-                    </div>
-                  </div>
                   <input type="file" id="load-session-input" accept="application/json,.json" hidden />
                 </div>
               </div>

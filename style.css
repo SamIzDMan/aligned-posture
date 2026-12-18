@@ -1001,6 +1001,11 @@
 }
 
 .export-trigger-btn {
+  height: 36px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   background: var(--color-primary);
   color: #ffffff;
   border-color: var(--color-primary);

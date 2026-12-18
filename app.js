@@ -111,10 +111,6 @@ const state = {
 // DOM References
 const $ = (id) => document.getElementById(id);
 const dom = {
-  modeAutoBtn: $('mode-auto-btn'),
-  autoModeLabel: $('auto-mode-label'),
-  modeFrontBtn: $('mode-front-btn'),
-  modeSideBtn: $('mode-side-btn'),
   themeToggleBtn: $('theme-toggle-btn'),
   themeIcon: $('theme-icon'),
   settingsToggleBtn: $('settings-toggle-btn'),
@@ -656,9 +652,6 @@ function applyResolvedView(view, facingLabel, announce) {
 function updateViewBadges() {
   const isAuto = state.modePreference === 'auto';
   const viewText = state.activeView === 'front' ? 'Front' : state.facingLabel;
-
-  dom.autoModeLabel.textContent =
-    isAuto && state.source !== 'idle' ? `Auto (${state.activeView === 'front' ? 'Front' : 'Side'})` : 'Auto';
 
   dom.detectedViewBadge.textContent =
     state.source === 'idle'
@@ -2234,20 +2227,6 @@ function resetSession() {
   showToast('Session analytics reset');
 }
 
-function setModePreference(pref) {
-  state.modePreference = pref;
-  dom.modeAutoBtn.setAttribute('aria-pressed', String(pref === 'auto'));
-  dom.modeFrontBtn.setAttribute('aria-pressed', String(pref === 'front'));
-  dom.modeSideBtn.setAttribute('aria-pressed', String(pref === 'side'));
-
-  if (pref === 'front' || pref === 'side') {
-    applyResolvedView(pref, pref === 'front' ? 'Front' : 'Side', false);
-  } else {
-    updateViewBadges();
-    showToast('Auto angle detection enabled');
-  }
-}
-
 function exportCsv() {
   const rows = [
     ['Time', 'Detected View', 'Primary Cue', 'Lowest Score', 'Duration (s)'],
@@ -2267,10 +2246,6 @@ function exportCsv() {
 }
 
 // --- Event Listeners ---
-dom.modeAutoBtn.addEventListener('click', () => setModePreference('auto'));
-dom.modeFrontBtn.addEventListener('click', () => setModePreference('front'));
-dom.modeSideBtn.addEventListener('click', () => setModePreference('side'));
-
 dom.themeToggleBtn.addEventListener('click', () => {
   state.theme = state.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', state.theme);

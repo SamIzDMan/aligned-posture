@@ -32,8 +32,8 @@ const state = {
   lastVideoTime: -1,
   lastSampleTime: 0,
 
-  // Optional local Depth Anything V2 Web Worker
-  depthEnabled: false,
+  // Optional local Depth Anything V2 Web Worker (on by default)
+  depthEnabled: true,
   depthWorker: null,
   depthReady: false,
   depthBusy: false,
@@ -70,10 +70,10 @@ const state = {
     { name: 'Shoulder Level', pct: 0, label: '--' },
   ],
 
-  // Alerting
+  // Alerting (all enabled by default)
   alerts: {
     audio: true,
-    notif: false,
+    notif: true,
     vibrate: true,
     graceSec: 6,
     cooldownSec: 20,
@@ -1747,6 +1747,14 @@ async function startCamera() {
   dom.startCameraBtn.textContent = 'Starting...';
 
   try {
+    if (state.alerts.notif && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().then((perm) => {
+        if (perm !== 'granted') {
+          state.alerts.notif = false;
+          dom.toggleNotif.checked = false;
+        }
+      }).catch(() => {});
+    }
     await ensurePoseLandmarker();
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
@@ -1996,6 +2004,9 @@ window.addEventListener('resize', () => {
 window.addEventListener('DOMContentLoaded', () => {
   initChart();
   updateViewBadges();
+  if (state.depthEnabled) {
+    initDepthWorker();
+  }
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }

@@ -1,4 +1,4 @@
-/* app.js — Aligned: 100% On-Device Posture & Breathing Monitor MVP */
+/* app.js — Aligned: 100% On-Device Auto-Adaptive Posture & Breathing Monitor */
 
 const MEDIAPIPE_CDN =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
@@ -12,12 +12,17 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * 50; // 314.16
 // All state is strictly in-memory (no localStorage/sessionStorage/indexedDB)
 const state = {
   theme: 'light',
-  mode: 'front', // 'front' | 'side'
+  modePreference: 'auto', // 'auto' | 'front' | 'side'
+  activeView: 'front', // resolved active tracking geometry: 'front' | 'side'
+  facingLabel: 'Front', // 'Front' | 'Side (Right)' | 'Side (Left)'
+  viewConfidence: 0, // smoothed 0 (front) .. 1 (side)
+  pendingView: null,
+  pendingFrames: 0,
+
   source: 'idle', // 'idle' | 'camera' | 'demo'
   paused: false,
   skeletonOnly: false,
-  demoPreset: 'workday', // 'workday' | 'upright' | 'drift' | 'slouch'
-  demoPhase: 0,
+  demoPreset: 'workday', // 'workday' | 'upright' | 'leanback' | 'forward' | 'switchview'
 
   // Pose engine
   poseLandmarker: null,
@@ -27,7 +32,7 @@ const state = {
   lastVideoTime: -1,
   lastSampleTime: 0,
 
-  // Calibration
+  // Calibration (stored per detected view so moving camera preserves both baselines)
   calibrating: false,
   calibSamples: [],
   baseline: {
@@ -40,8 +45,8 @@ const state = {
   postureState: 'idle', // 'idle' | 'aligned' | 'drift' | 'slouch'
   primaryIssue: '',
   signals: [
+    { name: 'Forward Head', pct: 0, label: '--' },
     { name: 'Head Elevation', pct: 0, label: '--' },
-    { name: 'Screen Distance', pct: 0, label: '--' },
     { name: 'Shoulder Level', pct: 0, label: '--' },
   ],
 
@@ -73,12 +78,15 @@ const state = {
 // DOM References
 const $ = (id) => document.getElementById(id);
 const dom = {
+  modeAutoBtn: $('mode-auto-btn'),
+  autoModeLabel: $('auto-mode-label'),
   modeFrontBtn: $('mode-front-btn'),
   modeSideBtn: $('mode-side-btn'),
   themeToggleBtn: $('theme-toggle-btn'),
   themeIcon: $('theme-icon'),
   monitorCard: $('monitor-card'),
   stageModeTitle: $('stage-mode-title'),
+  detectedViewBadge: $('detected-view-badge'),
   privacyBlurBtn: $('privacy-blur-btn'),
   resetSessionBtn: $('reset-session-btn'),
   video: $('camera-video'),
@@ -181,7 +189,7 @@ function playGentleChime() {
     if (audioCtx.state === 'suspended') audioCtx.resume();
 
     const now = audioCtx.currentTime;
-    const notes = [523.25, 659.25]; // C5 -> E5 soft warm interval
+    const notes = [523.25, 659.25];
     notes.forEach((freq, idx) => {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
@@ -209,9 +217,7 @@ function triggerPostureAlert(reason, isTest = false) {
   dom.monitorCard.classList.add('alert-pulse');
   setTimeout(() => dom.monitorCard.classList.remove('alert-pulse'), 1800);
 
-  if (state.alerts.audio) {
-    playGentleChime();
-  }
+  if (state.alerts.audio) playGentleChime();
 
   if (state.alerts.vibrate && typeof navigator.vibrate === 'function') {
     try {
@@ -225,12 +231,12 @@ function triggerPostureAlert(reason, isTest = false) {
     try {
       new Notification('Aligned — Posture Check', {
         body: isTest
-          ? 'Test alert: lift your chin and stack ears over shoulders.'
-          : `${reason || 'Slouch detected'} — lengthen spine and open chest.`,
+          ? 'Test alert: gently draw your head back over your shoulders.'
+          : `${reason || 'Forward head detected'} — stack ears over shoulders and open chest.`,
         silent: true,
       });
     } catch {
-      // Sandboxed iframe may restrict OS notifications
+      // Ignore sandboxed notification restrictions
     }
   }
 
@@ -329,8 +335,141 @@ function pushTimelinePoint(score) {
   }
 }
 
-// --- Biomechanical Geometry Extraction ---
-function extractFrontFeatures(lm) {
+// --- Automatic Camera Orientation Classifier (Front vs Side) ---
+function classifyCameraView(lm, worldLm) {
+  const nose = lm[0];
+  const lEar = lm[7];
+  const rEar = lm[8];
+  const lSh = lm[11];
+  const rSh = lm[12];
+  if (!nose || !lSh || !rSh) return { view: state.activeView, sideProb: 0, facing: 'Front' };
+
+  const shSpanX = Math.abs(rSh.x - lSh.x);
+  const shMidY = (lSh.y + rSh.y) / 2;
+  const neckHeight = Math.max(0.08, Math.abs(shMidY - nose.y));
+  const widthToNeck = shSpanX / neckHeight;
+
+  // Cue 1: 2D shoulder compression (front ~1.2-1.8, side ~0.0-0.65)
+  const cueWidth = clamp((1.02 - widthToNeck) / 0.52, 0, 1);
+
+  // Cue 2: Ear visibility asymmetry & nose offset from ear midpoint
+  const lEarVis = lEar?.visibility ?? 0.5;
+  const rEarVis = rEar?.visibility ?? 0.5;
+  const earVisAsym = Math.abs(lEarVis - rEarVis);
+  const earSpanX = lEar && rEar ? Math.abs(rEar.x - lEar.x) : 0.05;
+  const earMidX = lEar && rEar ? (lEar.x + rEar.x) / 2 : nose.x;
+  const noseOffsetRatio = Math.abs(nose.x - earMidX) / Math.max(0.03, earSpanX);
+  const cueHead = clamp(Math.max(earVisAsym * 1.3, (noseOffsetRatio - 0.35) / 0.55), 0, 1);
+
+  // Cue 3: 3D world shoulder yaw (when worldLandmarks are available)
+  let cueYaw = cueWidth;
+  if (worldLm && worldLm[11] && worldLm[12]) {
+    const wDx = Math.abs(worldLm[12].x - worldLm[11].x);
+    const wDz = Math.abs(worldLm[12].z - worldLm[11].z);
+    const yawDeg = (Math.atan2(wDz, Math.max(0.01, wDx)) * 180) / Math.PI;
+    cueYaw = clamp((yawDeg - 34) / 28, 0, 1);
+  }
+
+  const sideProb = cueWidth * 0.45 + cueYaw * 0.35 + cueHead * 0.2;
+
+  // Determine facing direction if side
+  const dominantEar = rEarVis >= lEarVis ? rEar : lEar;
+  const facingRight = dominantEar ? nose.x >= dominantEar.x : true;
+  const facing = sideProb >= 0.5 ? (facingRight ? 'Side (Right)' : 'Side (Left)') : 'Front';
+
+  return {
+    view: sideProb >= 0.55 ? 'side' : 'front',
+    sideProb,
+    facing,
+  };
+}
+
+function updateActiveViewFromClassifier(lm, worldLm) {
+  if (state.modePreference !== 'auto') {
+    if (state.activeView !== state.modePreference) {
+      applyResolvedView(state.modePreference, state.modePreference === 'front' ? 'Front' : 'Side', false);
+    }
+    return;
+  }
+
+  const cls = classifyCameraView(lm, worldLm);
+  state.viewConfidence = state.viewConfidence * 0.8 + cls.sideProb * 0.2;
+
+  // Hysteresis prevents flicker during brief head turns
+  const targetView =
+    state.activeView === 'front'
+      ? state.viewConfidence > 0.62
+        ? 'side'
+        : 'front'
+      : state.viewConfidence < 0.38
+      ? 'front'
+      : 'side';
+
+  if (targetView !== state.activeView) {
+    if (state.pendingView === targetView) {
+      state.pendingFrames += 1;
+    } else {
+      state.pendingView = targetView;
+      state.pendingFrames = 1;
+    }
+    // Confirm after ~12 frames (~0.4–0.6s)
+    if (state.pendingFrames >= 12) {
+      applyResolvedView(targetView, cls.facing, true);
+      state.pendingView = null;
+      state.pendingFrames = 0;
+    }
+  } else {
+    state.pendingView = null;
+    state.pendingFrames = 0;
+    if (state.facingLabel !== cls.facing) {
+      state.facingLabel = cls.facing;
+      updateViewBadges();
+    }
+  }
+}
+
+function applyResolvedView(view, facingLabel, announce) {
+  state.activeView = view;
+  state.facingLabel = facingLabel;
+  state.liveScore = null; // Avoid cross-mode EMA lag
+
+  dom.video.classList.toggle('no-mirror', view === 'side');
+  updateViewBadges();
+
+  if (announce && state.source !== 'idle') {
+    showToast(`Camera position adapted: ${facingLabel}`);
+  }
+}
+
+function updateViewBadges() {
+  const isAuto = state.modePreference === 'auto';
+  const viewText = state.activeView === 'front' ? 'Front' : state.facingLabel;
+
+  dom.autoModeLabel.textContent = isAuto && state.source !== 'idle' ? `Auto (${state.activeView === 'front' ? 'Front' : 'Side'})` : 'Auto';
+  dom.detectedViewBadge.textContent =
+    state.source === 'idle'
+      ? isAuto
+        ? 'Auto: Ready'
+        : `Locked: ${state.activeView === 'front' ? 'Front' : 'Side'}`
+      : isAuto
+      ? `Auto: ${viewText}`
+      : `Manual: ${viewText}`;
+
+  dom.stageModeTitle.textContent =
+    isAuto ? 'Auto-Adaptive Monitor' : state.activeView === 'front' ? 'Front View Monitor' : 'Side Profile Monitor';
+
+  dom.viewMethodTag.textContent =
+    state.activeView === 'front' ? 'Front 3D + scale geometry' : 'Side signed CVA profile';
+
+  dom.hudCalibChip.textContent = state.baseline[state.activeView]
+    ? `Calibrated (${state.activeView})`
+    : state.source === 'demo'
+    ? 'Demo baseline'
+    : 'Click Calibrate';
+}
+
+// --- Directional Biomechanical Geometry Extraction ---
+function extractFrontFeatures(lm, worldLm) {
   const nose = lm[0];
   const lEar = lm[7];
   const rEar = lm[8];
@@ -338,14 +477,24 @@ function extractFrontFeatures(lm) {
   const rSh = lm[12];
   if (!nose || !lSh || !rSh) return null;
 
-  const shMidX = (lSh.x + rSh.x) / 2;
   const shMidY = (lSh.y + rSh.y) / 2;
   const shoulderWidth = Math.max(0.08, Math.hypot(rSh.x - lSh.x, rSh.y - lSh.y));
 
   // Scale-invariant head elevation above shoulder line
   const noseElev = (shMidY - nose.y) / shoulderWidth;
-  const earMidY = lEar && rEar ? (lEar.y + rEar.y) / 2 : nose.y;
-  const earElev = (shMidY - earMidY) / shoulderWidth;
+
+  // Directional forward-head protrusion:
+  // 1) 2D head-to-shoulder ratio (jutting head toward webcam enlarges earSpan relative to shoulderWidth; leaning back shrinks it)
+  const earSpan = lEar && rEar ? Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y) : shoulderWidth * 0.42;
+  const headToShoulderRatio = earSpan / shoulderWidth;
+
+  // 2) 3D Z-depth protrusion in cm (positive = nose/head ahead of shoulder plane toward camera; negative = head back)
+  let forwardDepthCm = null;
+  if (worldLm && worldLm[0] && worldLm[11] && worldLm[12]) {
+    const shMidZ = (worldLm[11].z + worldLm[12].z) / 2;
+    // In MediaPipe worldLandmarks, smaller/more negative Z is closer to the camera
+    forwardDepthCm = (shMidZ - worldLm[0].z) * 100;
+  }
 
   // Shoulder tilt in degrees from horizontal
   const shDx = Math.abs(rSh.x - lSh.x);
@@ -354,51 +503,58 @@ function extractFrontFeatures(lm) {
 
   return {
     noseElev,
-    earElev,
     shoulderWidth,
+    headToShoulderRatio,
+    forwardDepthCm,
     shoulderTiltDeg,
   };
 }
 
 function extractSideFeatures(lm) {
-  // Choose whichever side profile is more clearly visible
   const leftVis = (lm[7]?.visibility ?? 0.5) + (lm[11]?.visibility ?? 0.5);
   const rightVis = (lm[8]?.visibility ?? 0.5) + (lm[12]?.visibility ?? 0.5);
-  const useLeft = leftVis >= rightVis;
+  const useLeft = leftVis > rightVis;
 
+  const nose = lm[0];
   const ear = useLeft ? lm[7] : lm[8];
   const sh = useLeft ? lm[11] : lm[12];
   const hip = useLeft ? lm[23] : lm[24];
   if (!ear || !sh) return null;
 
-  // Forward head angle from vertical (0° = ear stacked directly above shoulder)
-  const dx = Math.abs(ear.x - sh.x);
-  const dy = Math.max(0.02, sh.y - ear.y);
-  const forwardHeadDeg = (Math.atan2(dx, dy) * 180) / Math.PI;
+  // Determine exact facing direction (+1 facing right, -1 facing left)
+  const facingDir = nose && Math.abs(nose.x - ear.x) > 0.008 ? (nose.x >= ear.x ? 1 : -1) : 1;
 
-  // Torso slump angle if hip is in frame
-  let torsoAngleDeg = 0;
+  // SIGNED forward head angle:
+  // Positive = ear is IN FRONT of shoulder (forward head / tech neck)
+  // Zero or Negative = ear is stacked over or gently BEHIND shoulder (leaning back / neutral)
+  const signedForwardDx = (ear.x - sh.x) * facingDir;
+  const dy = Math.max(0.02, sh.y - ear.y);
+  const signedForwardHeadDeg = (Math.atan2(signedForwardDx, dy) * 180) / Math.PI;
+
+  // SIGNED torso forward slump angle (positive = leaning/rounding forward; negative = reclined back)
+  let signedTorsoDeg = 0;
   const hipVisible = hip && (hip.visibility ?? 0.6) > 0.45 && hip.y > sh.y + 0.08;
   if (hipVisible) {
-    const tDx = Math.abs(sh.x - hip.x);
+    const tDx = (sh.x - hip.x) * facingDir;
     const tDy = Math.max(0.05, hip.y - sh.y);
-    torsoAngleDeg = (Math.atan2(tDx, tDy) * 180) / Math.PI;
+    signedTorsoDeg = (Math.atan2(tDx, tDy) * 180) / Math.PI;
   }
 
   return {
     side: useLeft ? 'left' : 'right',
-    forwardHeadDeg,
-    torsoAngleDeg,
+    facingDir,
+    signedForwardHeadDeg,
+    signedTorsoDeg,
     shoulderY: sh.y,
     hipVisible,
   };
 }
 
-function evaluatePosture(lm) {
-  const sensMult = state.alerts.sensitivity === 1 ? 0.78 : state.alerts.sensitivity === 3 ? 1.28 : 1.0;
+function evaluatePosture(lm, worldLm) {
+  const sensMult = state.alerts.sensitivity === 1 ? 0.8 : state.alerts.sensitivity === 3 ? 1.25 : 1.0;
 
-  if (state.mode === 'front') {
-    const f = extractFrontFeatures(lm);
+  if (state.activeView === 'front') {
+    const f = extractFrontFeatures(lm, worldLm);
     if (!f) return null;
 
     if (state.calibrating) {
@@ -408,38 +564,76 @@ function evaluatePosture(lm) {
 
     const base = state.baseline.front || {
       noseElev: 0.72,
-      earElev: 0.68,
       shoulderWidth: 0.34,
+      headToShoulderRatio: 0.41,
+      forwardDepthCm: 14.0,
       shoulderTiltDeg: 2.0,
     };
 
-    // 1. Head drop (slouch / looking down)
+    // 1. DIRECTIONAL Forward Head (heavily penalized ONLY when head moves forward; leaning back = 0 penalty!)
+    let forwardExcessCm = 0;
+    let forwardRatioExcess = Math.max(
+      0,
+      (f.headToShoulderRatio - base.headToShoulderRatio) / Math.max(0.2, base.headToShoulderRatio)
+    );
+    const scaleCreep = Math.max(0, (f.shoulderWidth - base.shoulderWidth) / Math.max(0.1, base.shoulderWidth));
+
+    let forwardPenalty = 0;
+    let forwardLabel = 'Neutral';
+
+    if (f.forwardDepthCm !== null && base.forwardDepthCm !== null) {
+      forwardExcessCm = f.forwardDepthCm - base.forwardDepthCm;
+      if (forwardExcessCm > 1.8) {
+        forwardPenalty = clamp((forwardExcessCm - 1.5) * 6.8 * sensMult, 0, 62);
+        forwardLabel = `+${forwardExcessCm.toFixed(1)} cm forward`;
+      } else if (forwardExcessCm < -2.0) {
+        forwardPenalty = 0; // Leaning back — intentionally not penalized
+        forwardLabel = 'Reclined / Back';
+      } else {
+        forwardPenalty = 0;
+        forwardLabel = 'Stacked';
+      }
+      // Also blend in 2D ratio excess if head juts close to webcam
+      forwardPenalty = clamp(forwardPenalty + forwardRatioExcess * 55 * sensMult, 0, 65);
+    } else {
+      const combinedForward = forwardRatioExcess * 0.7 + scaleCreep * 0.55;
+      if (combinedForward > 0.05) {
+        forwardPenalty = clamp(combinedForward * 210 * sensMult, 0, 62);
+        forwardLabel = `+${Math.round(combinedForward * 100)}% forward`;
+      } else if (f.headToShoulderRatio < base.headToShoulderRatio * 0.94) {
+        forwardPenalty = 0;
+        forwardLabel = 'Reclined / Back';
+      } else {
+        forwardLabel = 'Stacked';
+      }
+    }
+    const forwardScore = clamp(100 - forwardPenalty * 1.55, 8, 100);
+
+    // 2. Head Drop / Looking Down
     const elevDrop = Math.max(0, (base.noseElev - f.noseElev) / Math.max(0.2, base.noseElev));
-    const headDropPenalty = clamp(elevDrop * 155 * sensMult, 0, 55);
-    const headScore = clamp(100 - headDropPenalty * 1.7, 10, 100);
+    const headDropPenalty = clamp(elevDrop * 135 * sensMult, 0, 42);
+    const headScore = clamp(100 - headDropPenalty * 1.9, 10, 100);
 
-    // 2. Screen creep (leaning closer enlarges shoulder width)
-    const leanRatio = Math.max(0, (f.shoulderWidth - base.shoulderWidth) / Math.max(0.1, base.shoulderWidth));
-    const leanPenalty = clamp(leanRatio * 145 * sensMult, 0, 40);
-    const distScore = clamp(100 - leanPenalty * 2.1, 10, 100);
-
-    // 3. Shoulder tilt
+    // 3. Shoulder Tilt
     const tiltDelta = Math.max(0, f.shoulderTiltDeg - Math.max(3, base.shoulderTiltDeg));
-    const tiltPenalty = clamp(tiltDelta * 3.1 * sensMult, 0, 25);
-    const tiltScore = clamp(100 - tiltPenalty * 3.2, 15, 100);
+    const tiltPenalty = clamp(tiltDelta * 2.8 * sensMult, 0, 22);
+    const tiltScore = clamp(100 - tiltPenalty * 3.4, 15, 100);
 
-    const score = clamp(100 - (headDropPenalty + leanPenalty + tiltPenalty), 5, 100);
+    const score = clamp(100 - (forwardPenalty + headDropPenalty + tiltPenalty), 5, 100);
 
-    // Determine primary issue & corrective cue
     let issue = 'Aligned';
-    let cue = 'Posture aligned — shoulders stacked, airway open.';
+    let cue =
+      forwardLabel === 'Reclined / Back'
+        ? 'Relaxed & back — no forward-head strain detected.'
+        : 'Posture aligned — head stacked over shoulders, airway open.';
+
     if (score < 80) {
-      if (headDropPenalty >= leanPenalty && headDropPenalty >= tiltPenalty) {
+      if (forwardPenalty >= headDropPenalty && forwardPenalty >= tiltPenalty) {
+        issue = 'Head too far forward';
+        cue = 'Gently glide your chin and head back over your shoulders.';
+      } else if (headDropPenalty >= tiltPenalty) {
         issue = 'Head drop / neck slouch';
         cue = 'Lift your chin slightly and lengthen the back of your neck.';
-      } else if (leanPenalty >= tiltPenalty) {
-        issue = 'Forward screen lean';
-        cue = 'Ease back into your chair and relax shoulders away from screen.';
       } else {
         issue = 'Uneven shoulders';
         cue = 'Drop and level both shoulders to relieve upper-back tension.';
@@ -450,16 +644,13 @@ function evaluatePosture(lm) {
       score,
       issue,
       cue,
+      isForwardHead: forwardPenalty >= 18,
       signals: [
+        { name: 'Forward Head', pct: forwardScore, label: forwardLabel },
         {
           name: 'Head Elevation',
           pct: headScore,
           label: elevDrop < 0.06 ? 'Upright' : `-${Math.round(elevDrop * 100)}% drop`,
-        },
-        {
-          name: 'Screen Distance',
-          pct: distScore,
-          label: leanRatio < 0.07 ? 'Balanced' : `+${Math.round(leanRatio * 100)}% closer`,
         },
         {
           name: 'Shoulder Level',
@@ -478,34 +669,52 @@ function evaluatePosture(lm) {
     }
 
     const base = state.baseline.side || {
-      forwardHeadDeg: 9,
-      torsoAngleDeg: 6,
+      signedForwardHeadDeg: 7,
+      signedTorsoDeg: 4,
       shoulderY: 0.48,
     };
 
-    // 1. Forward head posture (tech neck)
-    const fhDelta = Math.max(0, s.forwardHeadDeg - base.forwardHeadDeg);
-    const fhPenalty = clamp(fhDelta * 2.4 * sensMult, 0, 58);
-    const fhScore = clamp(100 - fhPenalty * 1.6, 10, 100);
+    // 1. DIRECTIONAL Forward Head (positive = too far forward -> steep penalty; negative = head back -> 0 penalty!)
+    const fhForwardExcess = s.signedForwardHeadDeg - base.signedForwardHeadDeg;
+    const fhPenalty = fhForwardExcess > 3 ? clamp((fhForwardExcess - 2) * 3.1 * sensMult, 0, 68) : 0;
+    const fhScore = clamp(100 - fhPenalty * 1.45, 8, 100);
+    const fhLabel =
+      s.signedForwardHeadDeg <= base.signedForwardHeadDeg - 4
+        ? `${Math.abs(Math.round(s.signedForwardHeadDeg))}° back (OK)`
+        : fhForwardExcess <= 4
+        ? 'Stacked'
+        : `+${Math.round(s.signedForwardHeadDeg)}° forward`;
 
-    // 2. Torso slump / rounded upper back
-    const torsoDelta = s.hipVisible
-      ? Math.max(0, s.torsoAngleDeg - base.torsoAngleDeg)
-      : Math.max(0, (s.shoulderY - base.shoulderY) * 120);
-    const torsoPenalty = clamp(torsoDelta * 2.0 * sensMult, 0, 42);
-    const torsoScore = clamp(100 - torsoPenalty * 2.0, 10, 100);
+    // 2. Forward Upper-Back Rounding (positive = hunched forward; reclining back = 0 penalty)
+    const torsoForwardExcess = s.hipVisible
+      ? Math.max(0, s.signedTorsoDeg - base.signedTorsoDeg)
+      : Math.max(0, (s.shoulderY - base.shoulderY) * 115);
+    const torsoPenalty = torsoForwardExcess > 4 ? clamp((torsoForwardExcess - 3) * 2.1 * sensMult, 0, 38) : 0;
+    const torsoScore = clamp(100 - torsoPenalty * 2.1, 10, 100);
+    const torsoLabel = s.hipVisible
+      ? s.signedTorsoDeg < -4
+        ? 'Reclined (OK)'
+        : torsoForwardExcess <= 5
+        ? 'Stacked'
+        : `+${Math.round(s.signedTorsoDeg)}° hunched`
+      : torsoForwardExcess <= 4
+      ? 'Stacked'
+      : 'Slumped';
 
-    // 3. Chest / breathing openness
-    const airwayScore = clamp(100 - (fhPenalty * 0.9 + torsoPenalty * 1.15), 10, 100);
-
+    // 3. Airway & Diaphragm Opening
+    const airwayScore = clamp(100 - (fhPenalty * 0.95 + torsoPenalty * 1.1), 10, 100);
     const score = clamp(100 - (fhPenalty + torsoPenalty), 5, 100);
 
     let issue = 'Aligned';
-    let cue = 'Side profile aligned — ears stacked over shoulders, ribs open.';
+    let cue =
+      s.signedForwardHeadDeg <= base.signedForwardHeadDeg - 4
+        ? 'Head resting back — zero forward-head strain, airway open.'
+        : 'Side profile aligned — ears stacked over shoulders, ribs open.';
+
     if (score < 80) {
       if (fhPenalty >= torsoPenalty) {
-        issue = 'Forward head (tech neck)';
-        cue = 'Gently glide your chin back so your ear aligns over your shoulder.';
+        issue = 'Head too far forward';
+        cue = 'Gently draw your chin back so your ear stacks over your shoulder.';
       } else {
         issue = 'Upper-back rounding';
         cue = 'Lift your sternum and unround your upper back for fuller breaths.';
@@ -516,17 +725,11 @@ function evaluatePosture(lm) {
       score,
       issue,
       cue,
+      isForwardHead: fhPenalty >= 18,
+      facingDir: s.facingDir,
       signals: [
-        {
-          name: 'Cervical Alignment',
-          pct: fhScore,
-          label: `${Math.round(s.forwardHeadDeg)}° forward`,
-        },
-        {
-          name: 'Thoracic / Back Stack',
-          pct: torsoScore,
-          label: s.hipVisible ? `${Math.round(s.torsoAngleDeg)}° curve` : torsoDelta < 4 ? 'Stacked' : 'Slumped',
-        },
+        { name: 'Forward Head', pct: fhScore, label: fhLabel },
+        { name: 'Thoracic Stack', pct: torsoScore, label: torsoLabel },
         {
           name: 'Airway & Rib Opening',
           pct: airwayScore,
@@ -537,62 +740,84 @@ function evaluatePosture(lm) {
   }
 }
 
-// --- Synthetic Demo Landmarks (33-point MediaPipe format) ---
-function generateDemoLandmarks(tSec) {
-  let slouchFactor = 0; // 0 = upright, 0.45 = drift, 0.95 = deep slouch
-  if (state.demoPreset === 'upright') {
-    slouchFactor = 0.05 + Math.sin(tSec * 1.2) * 0.03;
-  } else if (state.demoPreset === 'drift') {
-    slouchFactor = 0.48 + Math.sin(tSec * 1.1) * 0.05;
-  } else if (state.demoPreset === 'slouch') {
-    slouchFactor = 0.92 + Math.sin(tSec * 1.4) * 0.04;
+// --- Synthetic Demo Landmarks (2D + 3D worldLandmarks) ---
+function generateDemoFrame(tSec) {
+  let simView = state.modePreference === 'side' ? 'side' : 'front';
+  let forwardAmt = 0; // >0 = head too forward, <0 = leaning back, 0 = upright
+
+  if (state.demoPreset === 'switchview') {
+    // Alternates between Front and Side every 5 seconds so Auto detection visibly adapts
+    simView = Math.floor(tSec / 5) % 2 === 0 ? 'front' : 'side';
+    forwardAmt = 0.25 + Math.sin(tSec * 1.4) * 0.2;
+  } else if (state.demoPreset === 'upright') {
+    forwardAmt = 0.04 + Math.sin(tSec * 1.2) * 0.03;
+  } else if (state.demoPreset === 'leanback') {
+    forwardAmt = -0.45 + Math.sin(tSec * 1.0) * 0.04;
+  } else if (state.demoPreset === 'forward') {
+    forwardAmt = 0.92 + Math.sin(tSec * 1.3) * 0.04;
   } else {
-    // 'workday': smooth realistic cycle between upright -> drift -> slouch -> recovery
+    // 'workday': realistic cycle upright -> forward head -> lean back -> upright
     const cycle = (tSec % 24) / 24;
-    if (cycle < 0.35) slouchFactor = 0.08;
-    else if (cycle < 0.55) slouchFactor = 0.08 + ((cycle - 0.35) / 0.2) * 0.85;
-    else if (cycle < 0.82) slouchFactor = 0.93;
-    else slouchFactor = 0.93 - ((cycle - 0.82) / 0.18) * 0.85;
+    if (cycle < 0.28) forwardAmt = 0.05;
+    else if (cycle < 0.45) forwardAmt = 0.05 + ((cycle - 0.28) / 0.17) * 0.88;
+    else if (cycle < 0.72) forwardAmt = 0.93;
+    else if (cycle < 0.88) forwardAmt = -0.35; // reclines back — stays aligned!
+    else forwardAmt = 0.05;
   }
 
   const breath = Math.sin(tSec * 2.1) * 0.004;
   const lm = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.1 }));
+  const worldLm = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0, visibility: 0.1 }));
 
-  if (state.mode === 'front') {
-    const shW = 0.34 + slouchFactor * 0.065; // leans slightly closer to camera
+  if (simView === 'front') {
+    const posFwd = Math.max(0, forwardAmt);
+    const backAmt = Math.max(0, -forwardAmt);
+
+    const shW = 0.34 + posFwd * 0.045 - backAmt * 0.02;
+    const earHalf = 0.07 * (1 + posFwd * 0.26 - backAmt * 0.08);
     const shY = 0.58 + breath;
-    const tilt = slouchFactor * 0.025;
-    const headDrop = slouchFactor * 0.095;
+    const tilt = posFwd * 0.018;
+    const headDrop = posFwd * 0.075 - backAmt * 0.01;
 
-    lm[0] = { x: 0.5, y: 0.33 + headDrop + breath, z: -0.1, visibility: 0.98 }; // nose
-    lm[2] = { x: 0.47, y: 0.30 + headDrop, z: -0.09, visibility: 0.95 }; // L eye
-    lm[5] = { x: 0.53, y: 0.30 + headDrop, z: -0.09, visibility: 0.95 }; // R eye
-    lm[7] = { x: 0.43 - slouchFactor * 0.01, y: 0.32 + headDrop, z: -0.02, visibility: 0.96 }; // L ear
-    lm[8] = { x: 0.57 + slouchFactor * 0.01, y: 0.32 + headDrop, z: -0.02, visibility: 0.96 }; // R ear
-    lm[11] = { x: 0.5 - shW / 2, y: shY - tilt, z: 0, visibility: 0.98 }; // L shoulder
-    lm[12] = { x: 0.5 + shW / 2, y: shY + tilt, z: 0, visibility: 0.98 }; // R shoulder
-    lm[13] = { x: 0.5 - shW / 2 - 0.04, y: 0.78, z: 0, visibility: 0.85 }; // L elbow
-    lm[14] = { x: 0.5 + shW / 2 + 0.04, y: 0.78, z: 0, visibility: 0.85 }; // R elbow
-    lm[23] = { x: 0.39, y: 0.88, z: 0, visibility: 0.6 }; // L hip
-    lm[24] = { x: 0.61, y: 0.88, z: 0, visibility: 0.6 }; // R hip
+    lm[0] = { x: 0.5, y: 0.33 + headDrop + breath, z: -0.14 - posFwd * 0.1, visibility: 0.98 };
+    lm[7] = { x: 0.5 - earHalf, y: 0.32 + headDrop, z: -0.04, visibility: 0.96 };
+    lm[8] = { x: 0.5 + earHalf, y: 0.32 + headDrop, z: -0.04, visibility: 0.96 };
+    lm[11] = { x: 0.5 - shW / 2, y: shY - tilt, z: 0, visibility: 0.98 };
+    lm[12] = { x: 0.5 + shW / 2, y: shY + tilt, z: 0, visibility: 0.98 };
+    lm[23] = { x: 0.39, y: 0.88, z: 0, visibility: 0.65 };
+    lm[24] = { x: 0.61, y: 0.88, z: 0, visibility: 0.65 };
+
+    // 3D worldLandmarks in meters (negative Z = closer to camera)
+    worldLm[11] = { x: -0.18, y: 0.0, z: 0.0, visibility: 0.98 };
+    worldLm[12] = { x: 0.18, y: 0.0, z: 0.0, visibility: 0.98 };
+    // Base nose is ~14cm ahead of shoulder plane; jutting forward adds up to +11cm; leaning back subtracts ~5cm
+    worldLm[0] = { x: 0.0, y: -0.24, z: -(0.14 + posFwd * 0.11 - backAmt * 0.05), visibility: 0.98 };
   } else {
     // Side profile (facing right)
-    const hipX = 0.43;
-    const hipY = 0.84;
-    const shX = hipX + 0.02 + slouchFactor * 0.075;
-    const shY = 0.51 + slouchFactor * 0.045 + breath;
-    const earX = shX + 0.025 + slouchFactor * 0.11;
-    const earY = 0.31 + slouchFactor * 0.05 + breath;
+    const posFwd = Math.max(0, forwardAmt);
+    const backAmt = Math.max(0, -forwardAmt);
 
-    lm[0] = { x: earX + 0.065, y: earY + 0.015, z: 0, visibility: 0.95 }; // nose
-    lm[8] = { x: earX, y: earY, z: 0, visibility: 0.98 }; // right ear
-    lm[12] = { x: shX, y: shY, z: 0, visibility: 0.98 }; // right shoulder
-    lm[14] = { x: shX + 0.04, y: 0.72, z: 0, visibility: 0.9 }; // right elbow
-    lm[16] = { x: shX + 0.17, y: 0.71, z: 0, visibility: 0.85 }; // right wrist (typing)
-    lm[24] = { x: hipX, y: hipY, z: 0, visibility: 0.92 }; // right hip
+    const hipX = 0.44;
+    const hipY = 0.84;
+    const shX = hipX + 0.018 + posFwd * 0.065 - backAmt * 0.045;
+    const shY = 0.51 + posFwd * 0.035 + breath;
+    const earX = shX + 0.02 + posFwd * 0.115 - backAmt * 0.055;
+    const earY = 0.31 + posFwd * 0.04 + breath;
+
+    lm[0] = { x: earX + 0.065, y: earY + 0.015, z: 0, visibility: 0.96 };
+    lm[7] = { x: earX - 0.01, y: earY, z: 0.1, visibility: 0.2 };
+    lm[8] = { x: earX, y: earY, z: 0, visibility: 0.98 };
+    lm[11] = { x: shX - 0.025, y: shY, z: 0.25, visibility: 0.35 };
+    lm[12] = { x: shX, y: shY, z: 0, visibility: 0.98 };
+    lm[24] = { x: hipX, y: hipY, z: 0, visibility: 0.92 };
+
+    // 3D worldLandmarks show shoulders rotated ~82° in yaw (large Z separation, small X separation)
+    worldLm[11] = { x: -0.02, y: 0.0, z: 0.18, visibility: 0.35 };
+    worldLm[12] = { x: 0.02, y: 0.0, z: -0.18, visibility: 0.98 };
+    worldLm[0] = { x: 0.12, y: -0.24, z: -0.05, visibility: 0.96 };
   }
 
-  return lm;
+  return { landmarks: lm, worldLandmarks: worldLm };
 }
 
 // --- Canvas Rendering ---
@@ -601,20 +826,17 @@ function renderStage(lm, evalResult) {
   const h = dom.canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  // Background
   if (state.source === 'camera' && !state.skeletonOnly && dom.video.readyState >= 2) {
     ctx.save();
-    if (state.mode === 'front') {
+    if (state.activeView === 'front') {
       ctx.translate(w, 0);
       ctx.scale(-1, 1);
     }
     ctx.drawImage(dom.video, 0, 0, w, h);
     ctx.restore();
-    // Subtle readability vignette
     ctx.fillStyle = 'rgba(14, 19, 17, 0.18)';
     ctx.fillRect(0, 0, w, h);
   } else {
-    // Clean ergonomic grid backdrop (for Demo Mode or Skeleton-Only Privacy Mode)
     const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, '#19221f');
     grad.addColorStop(1, '#111614');
@@ -637,15 +859,13 @@ function renderStage(lm, evalResult) {
       ctx.stroke();
     }
 
-    // Draw subtle desk reference in Demo Mode (Side view)
-    if (state.source === 'demo' && state.mode === 'side') {
+    if (state.source === 'demo' && state.activeView === 'side') {
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(w * 0.56, h * 0.74);
       ctx.lineTo(w * 0.9, h * 0.74);
       ctx.stroke();
-      // Laptop silhouette
       ctx.beginPath();
       ctx.moveTo(w * 0.68, h * 0.74);
       ctx.lineTo(w * 0.78, h * 0.74);
@@ -657,35 +877,48 @@ function renderStage(lm, evalResult) {
   if (!lm) return;
 
   const score = evalResult?.score ?? 85;
-  const strokeColor =
-    score >= 80 ? '#4ca893' : score >= 55 ? '#e09a45' : '#e06a5a';
+  const strokeColor = score >= 80 ? '#4ca893' : score >= 55 ? '#e09a45' : '#e06a5a';
 
   const toPx = (pt) => {
-    const mirror = state.source === 'camera' && state.mode === 'front';
+    const mirror = state.source === 'camera' && state.activeView === 'front';
     return {
       x: (mirror ? 1 - pt.x : pt.x) * w,
       y: pt.y * h,
     };
   };
 
-  // Draw ideal plumb-line reference
-  if (state.mode === 'side') {
+  if (state.activeView === 'side') {
     const rightVis = (lm[8]?.visibility ?? 0) + (lm[12]?.visibility ?? 0);
     const leftVis = (lm[7]?.visibility ?? 0) + (lm[11]?.visibility ?? 0);
     const sh = toPx(leftVis > rightVis ? lm[11] : lm[12]);
     const ear = toPx(leftVis > rightVis ? lm[7] : lm[8]);
     const hip = toPx(leftVis > rightVis ? lm[23] : lm[24]);
 
-    // Ideal vertical alignment guide through shoulder
+    // Ideal vertical plumb-line through shoulder
     ctx.save();
     ctx.setLineDash([6, 6]);
-    ctx.strokeStyle = 'rgba(76, 168, 147, 0.45)';
+    ctx.strokeStyle = 'rgba(76, 168, 147, 0.5)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(sh.x, sh.y - h * 0.32);
     ctx.lineTo(sh.x, sh.y + h * 0.38);
     ctx.stroke();
     ctx.restore();
+
+    // Directional forward-head offset indicator when head is too far forward
+    if (evalResult?.isForwardHead) {
+      ctx.save();
+      ctx.strokeStyle = '#e06a5a';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(sh.x, ear.y);
+      ctx.lineTo(ear.x, ear.y);
+      ctx.stroke();
+      ctx.fillStyle = '#e06a5a';
+      ctx.font = '600 12px Satoshi, sans-serif';
+      ctx.fillText('Forward', (sh.x + ear.x) / 2 - 22, ear.y - 10);
+      ctx.restore();
+    }
 
     // Spine & cervical line
     ctx.strokeStyle = strokeColor;
@@ -697,12 +930,12 @@ function renderStage(lm, evalResult) {
     ctx.lineTo(ear.x, ear.y);
     ctx.stroke();
 
-    // Head circle outline in demo/skeleton mode
     if (state.source === 'demo' || state.skeletonOnly) {
+      const fDir = evalResult?.facingDir ?? 1;
       ctx.strokeStyle = 'rgba(255,255,255,0.22)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(ear.x + 12, ear.y - 4, 28, 0, Math.PI * 2);
+      ctx.arc(ear.x + 12 * fDir, ear.y - 4, 28, 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -723,10 +956,9 @@ function renderStage(lm, evalResult) {
     const rSh = toPx(lm[12]);
     const shMid = { x: (lSh.x + rSh.x) / 2, y: (lSh.y + rSh.y) / 2 };
 
-    // Ideal horizontal shoulder line
     ctx.save();
     ctx.setLineDash([5, 5]);
-    ctx.strokeStyle = 'rgba(76, 168, 147, 0.4)';
+    ctx.strokeStyle = 'rgba(76, 168, 147, 0.45)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(lSh.x - 24, shMid.y);
@@ -734,7 +966,6 @@ function renderStage(lm, evalResult) {
     ctx.stroke();
     ctx.restore();
 
-    // Skeleton connections
     ctx.strokeStyle = strokeColor;
     ctx.lineWidth = 3.5;
     ctx.lineCap = 'round';
@@ -749,10 +980,13 @@ function renderStage(lm, evalResult) {
     ctx.stroke();
 
     if (state.source === 'demo' || state.skeletonOnly) {
-      ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = evalResult?.isForwardHead
+        ? 'rgba(224, 106, 90, 0.55)'
+        : 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = evalResult?.isForwardHead ? 2.5 : 2;
+      const rx = Math.max(26, Math.abs(rEar.x - lEar.x) * 0.55);
       ctx.beginPath();
-      ctx.ellipse(nose.x, nose.y - 4, 34, 42, 0, 0, Math.PI * 2);
+      ctx.ellipse(nose.x, nose.y - 4, rx, rx * 1.22, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -772,7 +1006,6 @@ function renderStage(lm, evalResult) {
 function updateMetricsUI(evalResult) {
   if (!evalResult) return;
 
-  // EMA smoothing so numbers feel calm and readable
   state.liveScore =
     state.liveScore === null
       ? evalResult.score
@@ -784,7 +1017,6 @@ function updateMetricsUI(evalResult) {
   state.primaryIssue = evalResult.issue;
   state.signals = evalResult.signals;
 
-  // Ring gauge
   const offset = RING_CIRCUMFERENCE * (1 - rounded / 100);
   dom.scoreRingArc.style.strokeDashoffset = offset.toFixed(2);
   dom.scoreRingArc.style.stroke =
@@ -803,10 +1035,10 @@ function updateMetricsUI(evalResult) {
       : `Slouching — ${evalResult.issue}`;
   dom.liveScoreTip.textContent = evalResult.cue;
 
-  // HUD & Cue Banner
   dom.hudDot.className = `hud-dot ${pState}`;
+  const viewTag = state.activeView === 'front' ? 'Front' : 'Side';
   dom.hudStatusText.textContent =
-    state.source === 'demo' ? `Demo • ${rounded}/100` : `Live • ${rounded}/100`;
+    state.source === 'demo' ? `Demo (${viewTag}) • ${rounded}/100` : `Live (${viewTag}) • ${rounded}/100`;
 
   dom.stageCueBanner.classList.remove('hidden', 'drift', 'slouch');
   if (pState !== 'aligned') dom.stageCueBanner.classList.add(pState);
@@ -814,13 +1046,11 @@ function updateMetricsUI(evalResult) {
 
   if (pState === 'slouch' && state.slouchStreakSec > 0.5) {
     const remaining = Math.max(0, Math.ceil(state.alerts.graceSec - state.slouchStreakSec));
-    dom.stageCueTimer.textContent =
-      remaining > 0 ? `Alert in ${remaining}s` : 'Alert active';
+    dom.stageCueTimer.textContent = remaining > 0 ? `Alert in ${remaining}s` : 'Alert active';
   } else {
     dom.stageCueTimer.textContent = '';
   }
 
-  // Signal bars
   const refs = [
     [dom.sig1Name, dom.sig1Val, dom.sig1Bar],
     [dom.sig2Name, dom.sig2Val, dom.sig2Bar],
@@ -839,15 +1069,15 @@ function updateMetricsUI(evalResult) {
         : 'var(--color-slouch)';
   });
 
-  // Top KPI Strip
   dom.kpiStateBadge.className = `status-badge ${pState}`;
   dom.kpiStateBadge.textContent =
     pState === 'aligned' ? 'Aligned' : pState === 'drift' ? 'Drifting' : 'Slouching';
 
   const avg = state.scoreCount > 0 ? Math.round(state.scoreSum / state.scoreCount) : rounded;
   dom.kpiAvgScore.textContent = String(avg);
-  dom.kpiScoreSub.textContent =
-    state.baseline[state.mode] ? 'Calibrated baseline' : 'Using default baseline';
+  dom.kpiScoreSub.textContent = state.baseline[state.activeView]
+    ? `Calibrated (${state.activeView})`
+    : `Default (${state.activeView})`;
 
   const alignedPct =
     state.activeSeconds > 0
@@ -865,7 +1095,6 @@ function updateMetricsUI(evalResult) {
     dom.kpiRecoverySub.textContent = state.episodes.length ? 'Tracking recovery' : 'No episodes yet';
   }
 
-  // Breathing Space KPI
   if (rounded >= 78) {
     dom.kpiBreathingStatus.textContent = 'Open';
     dom.kpiBreathingSub.textContent = 'Unrestricted diaphragm';
@@ -966,25 +1195,30 @@ function finishCalibration() {
   const samples = state.calibSamples;
   if (samples.length === 0) return;
 
-  if (state.mode === 'front') {
-    const avg = (key) => samples.reduce((sum, s) => sum + s[key], 0) / samples.length;
+  const avg = (key) => {
+    const valid = samples.map((s) => s[key]).filter((v) => v !== null && v !== undefined);
+    if (valid.length === 0) return null;
+    return valid.reduce((sum, v) => sum + v, 0) / valid.length;
+  };
+
+  if (state.activeView === 'front') {
     state.baseline.front = {
       noseElev: avg('noseElev'),
-      earElev: avg('earElev'),
       shoulderWidth: avg('shoulderWidth'),
+      headToShoulderRatio: avg('headToShoulderRatio'),
+      forwardDepthCm: avg('forwardDepthCm'),
       shoulderTiltDeg: avg('shoulderTiltDeg'),
     };
   } else {
-    const avg = (key) => samples.reduce((sum, s) => sum + s[key], 0) / samples.length;
     state.baseline.side = {
-      forwardHeadDeg: avg('forwardHeadDeg'),
-      torsoAngleDeg: avg('torsoAngleDeg'),
+      signedForwardHeadDeg: avg('signedForwardHeadDeg'),
+      signedTorsoDeg: avg('signedTorsoDeg'),
       shoulderY: avg('shoulderY'),
     };
   }
 
-  dom.hudCalibChip.textContent = 'Calibrated';
-  showToast(`Upright baseline locked for ${state.mode === 'front' ? 'Front Webcam' : 'Side Phone'} mode`);
+  updateViewBadges();
+  showToast(`Upright baseline locked for ${state.activeView === 'front' ? 'Front' : 'Side'} view`);
 }
 
 // --- Main Tracking Loop ---
@@ -994,15 +1228,19 @@ function tick(nowMs) {
   if (state.paused) return;
 
   let landmarks = null;
+  let worldLandmarks = null;
 
   if (state.source === 'demo') {
-    landmarks = generateDemoLandmarks(nowMs / 1000);
+    const frame = generateDemoFrame(nowMs / 1000);
+    landmarks = frame.landmarks;
+    worldLandmarks = frame.worldLandmarks;
   } else if (state.source === 'camera' && state.poseLandmarker && dom.video.readyState >= 2) {
     if (dom.video.currentTime !== state.lastVideoTime) {
       state.lastVideoTime = dom.video.currentTime;
       const result = state.poseLandmarker.detectForVideo(dom.video, nowMs);
       if (result?.landmarks?.length > 0) {
         landmarks = result.landmarks[0];
+        worldLandmarks = result.worldLandmarks?.[0] || null;
       }
     } else {
       return;
@@ -1010,7 +1248,10 @@ function tick(nowMs) {
   }
 
   if (landmarks) {
-    const evalRes = evaluatePosture(landmarks);
+    // Automatically classify & adapt to camera angle before evaluating posture
+    updateActiveViewFromClassifier(landmarks, worldLandmarks);
+
+    const evalRes = evaluatePosture(landmarks, worldLandmarks);
     if (state.calibrating) {
       const pct = Math.min(100, (state.calibSamples.length / 22) * 100);
       dom.calibBarFill.style.width = `${pct}%`;
@@ -1052,7 +1293,6 @@ async function ensurePoseLandmarker() {
         minTrackingConfidence: 0.5,
       });
     } catch {
-      // Fallback to CPU WebAssembly delegate if WebGL is unavailable
       state.poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
         baseOptions: { modelAssetPath: POSE_MODEL_URL, delegate: 'CPU' },
         runningMode: 'VIDEO',
@@ -1063,7 +1303,7 @@ async function ensurePoseLandmarker() {
       });
     }
 
-    dom.fpsReadout.textContent = 'Engine: MediaPipe Pose (Local WASM)';
+    dom.fpsReadout.textContent = 'Engine: MediaPipe Pose 3D (Local WASM)';
     return state.poseLandmarker;
   } catch (err) {
     dom.fpsReadout.textContent = 'Model load failed — Demo Mode available';
@@ -1097,7 +1337,7 @@ async function startCamera() {
     await ensurePoseLandmarker();
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
-        facingMode: state.mode === 'front' ? 'user' : 'environment',
+        facingMode: 'user',
         width: { ideal: 960 },
         height: { ideal: 600 },
       },
@@ -1106,7 +1346,6 @@ async function startCamera() {
 
     state.stream = stream;
     dom.video.srcObject = stream;
-    dom.video.classList.toggle('no-mirror', state.mode === 'side');
     await dom.video.play();
 
     syncCanvasSize();
@@ -1115,9 +1354,9 @@ async function startCamera() {
     state.lastSampleTime = performance.now();
     dom.demoStrip.classList.add('hidden');
     setControlsActive(true);
-    dom.hudCalibChip.textContent = state.baseline[state.mode] ? 'Calibrated' : 'Click Calibrate';
+    updateViewBadges();
     state.rafId = requestAnimationFrame(tick);
-    showToast('Camera active — running 100% locally in your browser');
+    showToast('Camera active — auto-detecting your position locally');
   } catch {
     showToast('Camera access unavailable or denied. Use Live Demo to test.');
   } finally {
@@ -1135,8 +1374,8 @@ function startDemo() {
   state.lastSampleTime = performance.now();
   dom.demoStrip.classList.remove('hidden');
   setControlsActive(true);
-  dom.fpsReadout.textContent = 'Engine: Interactive Biomechanical Demo';
-  dom.hudCalibChip.textContent = state.baseline[state.mode] ? 'Calibrated' : 'Demo baseline';
+  dom.fpsReadout.textContent = 'Engine: Auto-Adaptive Biomechanical Demo';
+  updateViewBadges();
   state.rafId = requestAnimationFrame(tick);
 }
 
@@ -1160,6 +1399,7 @@ function stopTracking() {
   dom.hudDot.className = 'hud-dot idle';
   dom.hudStatusText.textContent = 'Standby';
   setControlsActive(false);
+  updateViewBadges();
   ctx.clearRect(0, 0, dom.canvas.width, dom.canvas.height);
 }
 
@@ -1196,41 +1436,24 @@ function resetSession() {
   showToast('Session analytics reset');
 }
 
-function setMode(mode) {
-  if (state.mode === mode) return;
-  state.mode = mode;
-  dom.modeFrontBtn.setAttribute('aria-pressed', String(mode === 'front'));
-  dom.modeSideBtn.setAttribute('aria-pressed', String(mode === 'side'));
+function setModePreference(pref) {
+  state.modePreference = pref;
+  dom.modeAutoBtn.setAttribute('aria-pressed', String(pref === 'auto'));
+  dom.modeFrontBtn.setAttribute('aria-pressed', String(pref === 'front'));
+  dom.modeSideBtn.setAttribute('aria-pressed', String(pref === 'side'));
 
-  if (mode === 'front') {
-    dom.stageModeTitle.textContent = 'Front Webcam Monitor';
-    dom.viewMethodTag.textContent = 'Front geometry';
-    dom.emptyTitle.textContent = 'Ready for Front Webcam tracking';
-    dom.emptyDesc.textContent =
-      'Tracks head elevation, screen creep, and shoulder tilt using your laptop camera. Click Calibrate once while sitting tall.';
-    dom.sig1Name.textContent = 'Head Elevation';
-    dom.sig2Name.textContent = 'Screen Distance';
-    dom.sig3Name.textContent = 'Shoulder Level';
+  if (pref === 'front' || pref === 'side') {
+    applyResolvedView(pref, pref === 'front' ? 'Front' : 'Side', false);
   } else {
-    dom.stageModeTitle.textContent = 'Side Phone Monitor';
-    dom.viewMethodTag.textContent = 'Side profile CVA';
-    dom.emptyTitle.textContent = 'Ready for Side Phone tracking';
-    dom.emptyDesc.textContent =
-      'Prop your phone to your left or right side. Tracks forward-head angle, upper-back rounding, and airway openness.';
-    dom.sig1Name.textContent = 'Cervical Alignment';
-    dom.sig2Name.textContent = 'Thoracic / Back Stack';
-    dom.sig3Name.textContent = 'Airway & Rib Opening';
+    updateViewBadges();
+    showToast('Auto angle detection enabled');
   }
-
-  dom.video.classList.toggle('no-mirror', mode === 'side');
-  dom.hudCalibChip.textContent = state.baseline[mode] ? 'Calibrated' : 'Not calibrated';
-  state.liveScore = null;
 }
 
 function exportCsv() {
   const rows = [
-    ['Time', 'Mode', 'Primary Cue', 'Lowest Score', 'Duration (s)'],
-    ...state.episodes.map((e) => [e.time, state.mode, e.cause, e.minScore, e.durationSec]),
+    ['Time', 'Detected View', 'Primary Cue', 'Lowest Score', 'Duration (s)'],
+    ...state.episodes.map((e) => [e.time, state.facingLabel, e.cause, e.minScore, e.durationSec]),
   ];
   const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1246,8 +1469,9 @@ function exportCsv() {
 }
 
 // --- Event Listeners ---
-dom.modeFrontBtn.addEventListener('click', () => setMode('front'));
-dom.modeSideBtn.addEventListener('click', () => setMode('side'));
+dom.modeAutoBtn.addEventListener('click', () => setModePreference('auto'));
+dom.modeFrontBtn.addEventListener('click', () => setModePreference('front'));
+dom.modeSideBtn.addEventListener('click', () => setModePreference('side'));
 
 dom.themeToggleBtn.addEventListener('click', () => {
   state.theme = state.theme === 'dark' ? 'light' : 'dark';
@@ -1346,9 +1570,7 @@ window.addEventListener('resize', () => {
 
 // Boot
 window.addEventListener('DOMContentLoaded', () => {
-  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    // Keep light default unless user toggles, matching crisp clinical-wellness look
-  }
   initChart();
+  updateViewBadges();
   window.appReady = true;
 });

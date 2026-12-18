@@ -39,20 +39,30 @@
           </div>
 
           <div class="topbar-controls">
-            <div class="mode-switch" role="group" aria-label="Camera angle mode">
+            <div class="mode-switch" role="group" aria-label="Camera angle detection">
+              <button
+                type="button"
+                class="mode-btn"
+                id="mode-auto-btn"
+                data-mode="auto"
+                aria-pressed="true"
+                data-testid="button-mode-auto"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12" />
+                </svg>
+                <span id="auto-mode-label">Auto</span>
+              </button>
               <button
                 type="button"
                 class="mode-btn"
                 id="mode-front-btn"
                 data-mode="front"
-                aria-pressed="true"
+                aria-pressed="false"
                 data-testid="button-mode-front"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <rect x="2" y="3" width="20" height="14" rx="2" />
-                  <path d="M8 21h8M12 17v4" />
-                </svg>
-                Front Webcam
+                Front
               </button>
               <button
                 type="button"
@@ -62,11 +72,7 @@
                 aria-pressed="false"
                 data-testid="button-mode-side"
               >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <rect x="6" y="2" width="12" height="20" rx="2" />
-                  <path d="M12 18h.01" />
-                </svg>
-                Side Phone
+                Side
               </button>
             </div>
 
@@ -131,9 +137,12 @@
           <div class="card monitor-card" id="monitor-card">
             <div class="card-header">
               <h2 class="card-title">
-                <span id="stage-mode-title">Front Webcam Monitor</span>
+                <span id="stage-mode-title">Auto-Adaptive Monitor</span>
               </h2>
               <div class="btn-group">
+                <span class="status-badge aligned" id="detected-view-badge" data-testid="status-detected-view">
+                  Auto: Ready
+                </span>
                 <button
                   type="button"
                   class="pill-btn"
@@ -187,9 +196,9 @@
 
                 <!-- Empty / Start State -->
                 <div class="stage-empty" id="stage-empty">
-                  <h3 class="stage-empty-title" id="empty-title">Ready for local posture tracking</h3>
+                  <h3 class="stage-empty-title" id="empty-title">Automatic posture tracking</h3>
                   <p class="stage-empty-desc" id="empty-desc">
-                    Position your laptop camera at eye level, or switch to Side Phone mode and prop your phone beside your desk. Video never leaves your browser.
+                    Place your laptop in front of you or prop your phone to either side. Aligned automatically detects your camera angle and adapts if you move. Video never leaves your browser.
                   </p>
                   <div class="stage-empty-actions">
                     <button
@@ -263,11 +272,14 @@
                   <button type="button" class="pill-btn" data-demo="upright" aria-pressed="false" data-testid="button-demo-upright">
                     Upright
                   </button>
-                  <button type="button" class="pill-btn" data-demo="drift" aria-pressed="false" data-testid="button-demo-drift">
-                    Mild Drift
+                  <button type="button" class="pill-btn" data-demo="leanback" aria-pressed="false" data-testid="button-demo-leanback">
+                    Leaning Back
                   </button>
-                  <button type="button" class="pill-btn" data-demo="slouch" aria-pressed="false" data-testid="button-demo-slouch">
-                    Slouch / Tech Neck
+                  <button type="button" class="pill-btn" data-demo="forward" aria-pressed="false" data-testid="button-demo-forward">
+                    Head Too Forward
+                  </button>
+                  <button type="button" class="pill-btn" data-demo="switchview" aria-pressed="false" data-testid="button-demo-switchview">
+                    Move Camera (Front ↔ Side)
                   </button>
                 </div>
               </div>
@@ -280,7 +292,7 @@
             <div class="card">
               <div class="card-header">
                 <h2 class="card-title">Live Posture Score</h2>
-                <span class="kpi-sub" id="view-method-tag">Front geometry</span>
+                <span class="kpi-sub" id="view-method-tag">Auto geometry</span>
               </div>
               <div class="card-body">
                 <div class="score-panel">
@@ -305,7 +317,7 @@
                   <div class="score-meta">
                     <div class="score-headline" id="live-score-headline">Waiting for feed</div>
                     <p class="score-tip" id="live-score-tip">
-                      Start your camera or run the live demo, then click Calibrate while sitting upright.
+                      Start your camera or run the live demo. Aligned auto-detects front or side view and tracks forward-head drift.
                     </p>
                   </div>
                 </div>
@@ -314,7 +326,7 @@
                 <div class="signals-list" id="signals-list" aria-label="Biomechanical posture signals">
                   <div class="signal-row">
                     <div class="signal-head">
-                      <span class="signal-name" id="sig1-name">Head Elevation</span>
+                      <span class="signal-name" id="sig1-name">Forward Head</span>
                       <span class="signal-val" id="sig1-val">--</span>
                     </div>
                     <div class="signal-bar-bg">
@@ -324,7 +336,7 @@
 
                   <div class="signal-row">
                     <div class="signal-head">
-                      <span class="signal-name" id="sig2-name">Screen Distance</span>
+                      <span class="signal-name" id="sig2-name">Head Elevation</span>
                       <span class="signal-val" id="sig2-val">--</span>
                     </div>
                     <div class="signal-bar-bg">

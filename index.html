@@ -458,13 +458,44 @@
         <!-- Bottom Analytics: Timeline Chart + Slouch Episode Log -->
         <section class="analytics-grid" aria-label="Posture trends and episode log">
           <div class="card">
-            <div class="card-header">
+            <div class="card-header" style="flex-wrap: wrap; gap: var(--space-2);">
               <h2 class="card-title">Posture Score Timeline</h2>
-              <span class="kpi-sub">Rolling session trend (0–100)</span>
+              <div class="timeline-controls">
+                <div class="tf-pills" role="group" aria-label="Timeline timeframe">
+                  <button type="button" class="pill-btn" data-tf="60" aria-pressed="true" data-testid="tf-1m">1m</button>
+                  <button type="button" class="pill-btn" data-tf="300" aria-pressed="false" data-testid="tf-5m">5m</button>
+                  <button type="button" class="pill-btn" data-tf="900" aria-pressed="false" data-testid="tf-15m">15m</button>
+                  <button type="button" class="pill-btn" data-tf="3600" aria-pressed="false" data-testid="tf-1h">1h</button>
+                  <button type="button" class="pill-btn" data-tf="all" aria-pressed="false" data-testid="tf-all">All</button>
+                </div>
+                <div class="btn-group">
+                  <button type="button" class="pill-btn" id="save-session-btn" data-testid="button-save-session">Save</button>
+                  <button type="button" class="pill-btn" id="load-session-btn" data-testid="button-load-session">Load</button>
+                  <button type="button" class="pill-btn" id="export-timeline-csv-btn" data-testid="button-export-timeline-csv">CSV</button>
+                  <input type="file" id="load-session-input" accept="application/json,.json" hidden />
+                </div>
+              </div>
             </div>
             <div class="card-body">
               <div class="chart-wrap">
                 <canvas id="timeline-chart" aria-label="Posture score over time chart"></canvas>
+              </div>
+              <div class="timeline-scrubber-bar" aria-label="Scan timeline history">
+                <button type="button" class="pill-btn scrubber-btn" id="timeline-prev-btn" aria-label="Scan earlier" data-testid="button-timeline-prev">&lsaquo;</button>
+                <input
+                  type="range"
+                  class="range-input timeline-scrubber"
+                  id="timeline-scrubber"
+                  min="0"
+                  max="1000"
+                  step="1"
+                  value="1000"
+                  aria-label="Timeline position"
+                  data-testid="slider-timeline-scrubber"
+                />
+                <button type="button" class="pill-btn scrubber-btn" id="timeline-next-btn" aria-label="Scan later" data-testid="button-timeline-next">&rsaquo;</button>
+                <span class="kpi-sub timeline-range-label" id="timeline-range-label">Live</span>
+                <button type="button" class="pill-btn" id="timeline-live-btn" aria-pressed="true" data-testid="button-timeline-live">Live</button>
               </div>
             </div>
           </div>

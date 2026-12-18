@@ -93,6 +93,10 @@ const state = {
   episodes: [],
   timelineLabels: [],
   timelineScores: [],
+  history: [], // Full timestamped session history: { ts, score, issue, view, forwardPct, shoulderPct }
+  timelineTimeframe: '60', // '60' | '300' | '900' | '3600' | 'all'
+  timelineLive: true,
+  timelineEndIdx: 0,
 };
 
 // DOM References
@@ -159,6 +163,15 @@ const dom = {
   sensitivityVal: $('sensitivity-val'),
   testAlertBtn: $('test-alert-btn'),
   exportCsvBtn: $('export-csv-btn'),
+  saveSessionBtn: $('save-session-btn'),
+  loadSessionBtn: $('load-session-btn'),
+  loadSessionInput: $('load-session-input'),
+  exportTimelineCsvBtn: $('export-timeline-csv-btn'),
+  timelineScrubber: $('timeline-scrubber'),
+  timelinePrevBtn: $('timeline-prev-btn'),
+  timelineNextBtn: $('timeline-next-btn'),
+  timelineLiveBtn: $('timeline-live-btn'),
+  timelineRangeLabel: $('timeline-range-label'),
   episodeLogBody: $('episode-log-body'),
   timelineCanvas: $('timeline-chart'),
   toast: $('toast'),
@@ -417,18 +430,107 @@ function updateChartTheme() {
 }
 
 function pushTimelinePoint(score) {
-  const label = formatClock(new Date());
-  state.timelineLabels.push(label);
-  state.timelineScores.push(Math.round(score));
-  if (state.timelineLabels.length > 60) {
-    state.timelineLabels.shift();
-    state.timelineScores.shift();
+  const entry = {
+    ts: Date.now(),
+    score: Math.round(score),
+    issue: state.primaryIssue || 'Aligned',
+    view: state.facingLabel || state.activeView,
+    forwardPct: Math.round(state.signals[0]?.pct ?? 100),
+    shoulderPct: Math.round(state.signals[2]?.pct ?? 100),
+  };
+  state.history.push(entry);
+  if (state.history.length > 43200) {
+    state.history.shift();
   }
-  if (timelineChart) {
-    timelineChart.data.labels = state.timelineLabels;
-    timelineChart.data.datasets[0].data = state.timelineScores;
+  if (state.timelineLive) {
+    state.timelineEndIdx = state.history.length - 1;
+    if (dom.timelineScrubber) dom.timelineScrubber.value = '1000';
+  }
+  renderTimelineWindow();
+}
+
+function renderTimelineWindow() {
+  if (!timelineChart) return;
+  const hist = state.history;
+  if (hist.length === 0) {
+    timelineChart.data.labels = [];
+    timelineChart.data.datasets[0].data = [];
     timelineChart.update('none');
+    if (dom.timelineRangeLabel) dom.timelineRangeLabel.textContent = 'Live';
+    return;
   }
+
+  let startIdx = 0;
+  let endIdx = hist.length - 1;
+
+  if (state.timelineTimeframe !== 'all') {
+    const winSec = Number(state.timelineTimeframe) || 60;
+    const endPos = state.timelineLive ? hist.length - 1 : clamp(state.timelineEndIdx, 0, hist.length - 1);
+    const endTs = hist[endPos].ts;
+    const minTs = endTs - winSec * 1000;
+    endIdx = endPos;
+    startIdx = endPos;
+    while (startIdx > 0 && hist[startIdx - 1].ts >= minTs) {
+      startIdx--;
+    }
+  }
+
+  const slice = hist.slice(startIdx, endIdx + 1);
+  // Downsample/average smoothly if slice exceeds 120 points so chart stays fast & clean
+  const maxPts = 120;
+  const bucketSize = Math.max(1, Math.ceil(slice.length / maxPts));
+  const labels = [];
+  const scores = [];
+
+  for (let i = 0; i < slice.length; i += bucketSize) {
+    const chunk = slice.slice(i, i + bucketSize);
+    const avgScore = chunk.reduce((s, p) => s + p.score, 0) / chunk.length;
+    labels.push(formatClock(new Date(chunk[chunk.length - 1].ts)));
+    scores.push(Math.round(avgScore));
+  }
+
+  timelineChart.data.labels = labels;
+  timelineChart.data.datasets[0].data = scores;
+  timelineChart.update('none');
+
+  if (dom.timelineRangeLabel) {
+    if (slice.length === 1) {
+      dom.timelineRangeLabel.textContent = formatClock(new Date(slice[0].ts));
+    } else {
+      const a = formatClock(new Date(slice[0].ts));
+      const b = formatClock(new Date(slice[slice.length - 1].ts));
+      dom.timelineRangeLabel.textContent = `${a} – ${b}`;
+    }
+  }
+  if (dom.timelineLiveBtn) {
+    dom.timelineLiveBtn.setAttribute('aria-pressed', String(state.timelineLive));
+  }
+}
+
+function setTimelineTimeframe(tf) {
+  state.timelineTimeframe = tf;
+  document.querySelectorAll('[data-tf]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(btn.dataset.tf === tf));
+  });
+  if (tf === 'all') {
+    state.timelineLive = true;
+    if (dom.timelineScrubber) dom.timelineScrubber.value = '1000';
+  }
+  renderTimelineWindow();
+}
+
+function panTimeline(direction) {
+  if (state.history.length < 2) return;
+  const winSec = state.timelineTimeframe === 'all' ? 60 : Number(state.timelineTimeframe) || 60;
+  const step = Math.max(5, Math.round(winSec * 0.25));
+  const curEnd = state.timelineLive ? state.history.length - 1 : state.timelineEndIdx;
+  const nextEnd = clamp(curEnd + direction * step, 0, state.history.length - 1);
+  state.timelineEndIdx = nextEnd;
+  state.timelineLive = nextEnd >= state.history.length - 1;
+  if (dom.timelineScrubber) {
+    dom.timelineScrubber.value = String(Math.round((nextEnd / Math.max(1, state.history.length - 1)) * 1000));
+  }
+  renderTimelineWindow();
 }
 
 // --- Automatic Camera Orientation Classifier (Front vs Side) ---
@@ -1834,13 +1936,12 @@ function resetSession() {
   state.slouchStreakSec = 0;
   state.timelineLabels = [];
   state.timelineScores = [];
+  state.history = [];
+  state.timelineLive = true;
+  state.timelineEndIdx = 0;
   state.liveScore = null;
-
-  if (timelineChart) {
-    timelineChart.data.labels = [];
-    timelineChart.data.datasets[0].data = [];
-    timelineChart.update('none');
-  }
+  if (dom.timelineScrubber) dom.timelineScrubber.value = '1000';
+  renderTimelineWindow();
 
   dom.kpiAvgScore.textContent = '--';
   dom.kpiAlignedPct.textContent = '--';
@@ -1993,8 +2094,139 @@ dom.sensitivitySlider.addEventListener('input', (e) => {
       : 'Balanced';
 });
 
+function exportTimelineCsv() {
+  if (state.history.length === 0) {
+    showToast('No timeline data recorded yet');
+    return;
+  }
+  const rows = [
+    ['Timestamp (ISO)', 'Clock', 'Posture Score', 'Primary Issue', 'Camera View', 'Forward Head %', 'Shoulders & Chest %'],
+    ...state.history.map((h) => [
+      new Date(h.ts).toISOString(),
+      formatClock(new Date(h.ts)),
+      h.score,
+      h.issue,
+      h.view,
+      h.forwardPct,
+      h.shoulderPct,
+    ]),
+  ];
+  const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aligned-timeline-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast(`Timeline CSV downloaded (${state.history.length} samples)`);
+}
+
+function saveSessionJson() {
+  if (state.history.length === 0 && state.episodes.length === 0) {
+    showToast('No session data to save yet');
+    return;
+  }
+  const payload = {
+    version: 1,
+    savedAt: new Date().toISOString(),
+    stats: {
+      activeSeconds: state.activeSeconds,
+      alignedSeconds: state.alignedSeconds,
+      scoreSum: state.scoreSum,
+      scoreCount: state.scoreCount,
+      alertCount: state.alertCount,
+      recoverySamples: state.recoverySamples,
+    },
+    history: state.history,
+    episodes: state.episodes,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `aligned-session-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast('Session saved to JSON file');
+}
+
+function loadSessionJson(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(String(reader.result || '{}'));
+      if (!Array.isArray(data.history)) {
+        showToast('Invalid session file');
+        return;
+      }
+      state.history = data.history;
+      state.episodes = Array.isArray(data.episodes) ? data.episodes : [];
+      if (data.stats) {
+        state.activeSeconds = Number(data.stats.activeSeconds) || state.history.length;
+        state.alignedSeconds = Number(data.stats.alignedSeconds) || 0;
+        state.scoreSum = Number(data.stats.scoreSum) || 0;
+        state.scoreCount = Number(data.stats.scoreCount) || state.history.length;
+        state.alertCount = Number(data.stats.alertCount) || 0;
+        state.recoverySamples = Array.isArray(data.stats.recoverySamples) ? data.stats.recoverySamples : [];
+      }
+      state.timelineLive = false;
+      state.timelineEndIdx = Math.max(0, state.history.length - 1);
+      if (dom.timelineScrubber) dom.timelineScrubber.value = '1000';
+
+      // Refresh KPI cards & episode log from loaded session
+      const avg = state.scoreCount > 0 ? Math.round(state.scoreSum / state.scoreCount) : '--';
+      const pct = state.activeSeconds > 0 ? `${Math.round((state.alignedSeconds / state.activeSeconds) * 100)}%` : '--';
+      dom.kpiAvgScore.textContent = String(avg);
+      dom.kpiAlignedPct.textContent = pct;
+      dom.kpiAlignedTime.textContent = `${formatDuration(state.activeSeconds)} loaded`;
+      dom.kpiAlertCount.textContent = String(state.alertCount);
+      renderEpisodeLog();
+      renderTimelineWindow();
+      showToast(`Loaded session (${state.history.length} timeline points)`);
+    } catch {
+      showToast('Could not parse session JSON file');
+    }
+  };
+  reader.readAsText(file);
+}
+
 dom.testAlertBtn.addEventListener('click', () => triggerPostureAlert('Test alert', true));
 dom.exportCsvBtn.addEventListener('click', exportCsv);
+dom.exportTimelineCsvBtn.addEventListener('click', exportTimelineCsv);
+dom.saveSessionBtn.addEventListener('click', saveSessionJson);
+dom.loadSessionBtn.addEventListener('click', () => dom.loadSessionInput.click());
+dom.loadSessionInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (file) loadSessionJson(file);
+  e.target.value = '';
+});
+
+document.querySelectorAll('[data-tf]').forEach((btn) => {
+  btn.addEventListener('click', () => setTimelineTimeframe(btn.dataset.tf));
+});
+
+dom.timelinePrevBtn.addEventListener('click', () => panTimeline(-1));
+dom.timelineNextBtn.addEventListener('click', () => panTimeline(1));
+dom.timelineLiveBtn.addEventListener('click', () => {
+  state.timelineLive = true;
+  state.timelineEndIdx = Math.max(0, state.history.length - 1);
+  if (dom.timelineScrubber) dom.timelineScrubber.value = '1000';
+  renderTimelineWindow();
+});
+dom.timelineScrubber.addEventListener('input', (e) => {
+  if (state.history.length === 0) return;
+  const frac = Number(e.target.value) / 1000;
+  const idx = Math.round(frac * (state.history.length - 1));
+  state.timelineEndIdx = idx;
+  state.timelineLive = frac >= 0.995;
+  renderTimelineWindow();
+});
 
 window.addEventListener('resize', () => {
   if (state.source !== 'idle') syncCanvasSize();

@@ -1050,3 +1050,49 @@
     display: none;
   }
 }
+
+/* Timeline Timeframe & Scrubber Bar */
+.timeline-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tf-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tf-pills .pill-btn {
+  padding: 4px 9px;
+  font-size: var(--text-xs);
+}
+
+.timeline-scrubber-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-divider);
+}
+
+.timeline-scrubber {
+  flex: 1;
+  min-width: 100px;
+}
+
+.scrubber-btn {
+  padding: 4px 10px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.timeline-range-label {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums lining-nums;
+  min-width: 96px;
+  text-align: right;
+}

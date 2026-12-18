@@ -1,5 +1,7 @@
 # Aligned — On-Device Posture & Breathing Monitor
 
+**[Launch Aligned (Live HTTPS Web App)](https://samizdman.github.io/aligned-posture/)**
+
 **Aligned** is a zero-cost, privacy-first web app that watches your posture while you work using your laptop webcam or a phone propped to the side, gives gentle real-time feedback when your head drifts forward or your shoulders round, and tracks a posture & breathing score across your session.
 
 ## Privacy Guarantee

@@ -1,4 +1,5 @@
 /* app.js — Aligned: Auto-Adaptive Posture & Breathing Monitor with Personalized Decision Model & Local Depth */
+import { exportShareCardPng, exportReportPdf, exportSessionExcel } from './export.js';
 
 const MEDIAPIPE_CDN =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
@@ -178,7 +179,11 @@ const dom = {
   saveSessionBtn: $('save-session-btn'),
   loadSessionBtn: $('load-session-btn'),
   loadSessionInput: $('load-session-input'),
-  exportTimelineCsvBtn: $('export-timeline-csv-btn'),
+  exportMenuBtn: $('export-menu-btn'),
+  exportMenu: $('export-menu'),
+  exportCardBtn: $('export-card-btn'),
+  exportPdfBtn: $('export-pdf-btn'),
+  exportXlsxBtn: $('export-xlsx-btn'),
   timelineScrubber: $('timeline-scrubber'),
   timelinePrevBtn: $('timeline-prev-btn'),
   timelineNextBtn: $('timeline-next-btn'),
@@ -2489,7 +2494,47 @@ function loadSessionJson(file) {
 
 dom.testAlertBtn.addEventListener('click', () => triggerPostureAlert('Test alert', true));
 dom.exportCsvBtn.addEventListener('click', exportCsv);
-dom.exportTimelineCsvBtn.addEventListener('click', exportTimelineCsv);
+function setExportMenuOpen(open) {
+  dom.exportMenu.classList.toggle('hidden', !open);
+  dom.exportMenuBtn.setAttribute('aria-expanded', String(open));
+}
+
+dom.exportMenuBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const isOpen = !dom.exportMenu.classList.contains('hidden');
+  setExportMenuOpen(!isOpen);
+});
+
+document.addEventListener('click', (e) => {
+  if (
+    !dom.exportMenu.classList.contains('hidden') &&
+    !dom.exportMenu.contains(e.target) &&
+    !dom.exportMenuBtn.contains(e.target)
+  ) {
+    setExportMenuOpen(false);
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !dom.exportMenu.classList.contains('hidden')) {
+    setExportMenuOpen(false);
+  }
+});
+
+dom.exportCardBtn.addEventListener('click', () => {
+  setExportMenuOpen(false);
+  exportShareCardPng(state, showToast);
+});
+
+dom.exportPdfBtn.addEventListener('click', () => {
+  setExportMenuOpen(false);
+  exportReportPdf(state, showToast);
+});
+
+dom.exportXlsxBtn.addEventListener('click', () => {
+  setExportMenuOpen(false);
+  exportSessionExcel(state, showToast);
+});
 dom.saveSessionBtn.addEventListener('click', saveSessionJson);
 dom.loadSessionBtn.addEventListener('click', () => dom.loadSessionInput.click());
 dom.loadSessionInput.addEventListener('change', (e) => {

@@ -506,7 +506,32 @@
                 <div class="btn-group">
                   <button type="button" class="pill-btn" id="save-session-btn" data-testid="button-save-session">Save</button>
                   <button type="button" class="pill-btn" id="load-session-btn" data-testid="button-load-session">Load</button>
-                  <button type="button" class="pill-btn" id="export-timeline-csv-btn" data-testid="button-export-timeline-csv">CSV</button>
+                  <div class="export-menu-wrap">
+                    <button
+                      type="button"
+                      class="pill-btn export-trigger-btn"
+                      id="export-menu-btn"
+                      aria-haspopup="menu"
+                      aria-expanded="false"
+                      data-testid="button-export-menu"
+                    >
+                      Export &#9662;
+                    </button>
+                    <div class="export-menu hidden" id="export-menu" role="menu">
+                      <button type="button" class="export-menu-item" id="export-card-btn" role="menuitem" data-testid="button-export-card">
+                        <span class="export-item-title">Share Card (PNG)</span>
+                        <span class="export-item-sub">Social-ready image with stats &amp; link</span>
+                      </button>
+                      <button type="button" class="export-menu-item" id="export-pdf-btn" role="menuitem" data-testid="button-export-pdf">
+                        <span class="export-item-title">1-Page Report (PDF)</span>
+                        <span class="export-item-sub">In-depth analysis, chart &amp; episodes</span>
+                      </button>
+                      <button type="button" class="export-menu-item" id="export-xlsx-btn" role="menuitem" data-testid="button-export-xlsx">
+                        <span class="export-item-title">Full Workbook (Excel)</span>
+                        <span class="export-item-sub">Summary, timeline &amp; episodes (.xlsx)</span>
+                      </button>
+                    </div>
+                  </div>
                   <input type="file" id="load-session-input" accept="application/json,.json" hidden />
                 </div>
               </div>

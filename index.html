@@ -174,33 +174,13 @@
                     <span class="hud-dot idle" id="hud-dot"></span>
                     <span id="hud-status-text">Standby</span>
                   </span>
-                  <span class="hud-chip" id="hud-calib-chip">Not calibrated</span>
+                  <span class="hud-chip" id="hud-calib-chip">Auto-assess: Standby</span>
                 </div>
 
                 <!-- Corrective Cue Banner -->
                 <div class="stage-cue-banner hidden" id="stage-cue-banner" role="status" aria-live="polite">
                   <span id="stage-cue-text">Posture aligned — shoulders stacked, airway open.</span>
                   <span id="stage-cue-timer"></span>
-                </div>
-
-                <!-- Calibration Overlay -->
-                <div class="calib-overlay hidden" id="calib-overlay">
-                  <strong style="font-size: var(--text-lg);" id="calib-step-title">Step 1 of 2: Sit tall &amp; hold steady</strong>
-                  <p style="font-size: var(--text-sm); color: #c4cfca;" id="calib-step-desc">
-                    Locking your personal upright baseline...
-                  </p>
-                  <div class="calib-bar-track">
-                    <div class="calib-bar-fill" id="calib-bar-fill"></div>
-                  </div>
-                  <button
-                    type="button"
-                    class="pill-btn hidden"
-                    id="calib-skip-btn"
-                    style="background: rgba(255,255,255,0.14); color: #fff; border-color: rgba(255,255,255,0.28);"
-                    data-testid="button-calib-skip"
-                  >
-                    Skip Step 2 (Use Upright Only)
-                  </button>
                 </div>
 
                 <!-- Empty / Start State -->
@@ -237,15 +217,6 @@
               <!-- Stage Controls -->
               <div class="stage-toolbar">
                 <div class="btn-group">
-                  <button
-                    type="button"
-                    class="btn btn-primary"
-                    id="calibrate-btn"
-                    disabled
-                    data-testid="button-calibrate"
-                  >
-                    Calibrate Good Posture
-                  </button>
                   <button
                     type="button"
                     class="btn btn-ghost"
@@ -383,8 +354,8 @@
                 <div class="settings-grid">
                   <div class="setting-row">
                     <div class="setting-text">
-                      <span class="setting-title">Auto-Adapt Position</span>
-                      <span class="setting-desc">Continuously recalibrates if you move your chair or laptop</span>
+                      <span class="setting-title">Periodic Auto-Assessment</span>
+                      <span class="setting-desc">Assesses automatically at startup &amp; every 30s — no clicks needed</span>
                     </div>
                     <label class="switch">
                       <input type="checkbox" id="toggle-autoadapt" checked data-testid="toggle-autoadapt" />

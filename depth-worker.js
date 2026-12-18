@@ -59,7 +59,7 @@ self.onmessage = async (event) => {
       const { RawImage } = await import(
         'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1/dist/transformers.min.js'
       );
-      const raw = new RawImage(new Uint8ClampedArray(imageData), width, height, 4);
+      const raw = new RawImage(new Uint8ClampedArray(imageData), width, height, 4).rgb();
       const out = await depthPipeline(raw);
       const tensor = out.predicted_depth;
       const data = tensor.data;
@@ -104,7 +104,7 @@ self.onmessage = async (event) => {
         depthGap,
       });
     } catch {
-      // Skip frame silently if worker is busy
+      self.postMessage({ type: 'depthSkip' });
     }
   }
 };

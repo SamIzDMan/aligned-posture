@@ -40,10 +40,7 @@ const state = {
   lastDepthAt: 0,
   latestDepthGap: null, // positive = face closer than shoulders
 
-  // 2-step calibration & personalized lightweight decision model
-  calibPhase: 0, // 0 = idle, 1 = upright, 2 = forward-head (optional)
-  calibSamples: [],
-  calibUprightTemp: null,
+  // Zero-click automatic posture assessment & passive decision model
   baseline: {
     front: null,
     side: null,
@@ -53,13 +50,15 @@ const state = {
     side: null,
   },
 
-  // Continuous background auto-recalibration
+  // Automatic startup & periodic (every 30s) background assessment
   autoAdapt: true,
+  initAssessSamples: { front: [], side: [] },
+  rollingHistory: { front: [], side: [] },
+  lastHistoryPushAt: 0,
+  lastPeriodicAssessAt: 0,
+  assessmentCount: 0,
   lastAnchor: null, // { shMidX, shMidY, shoulderWidth }
-  shiftSteadySec: 0,
   shiftSamples: [],
-  uprightEnvelopeSec: 0,
-  lastAdaptedAt: 0,
 
   // Live metrics (EMA-smoothed)
   liveScore: null,
@@ -115,14 +114,8 @@ const dom = {
   stageEmpty: $('stage-empty'),
   startCameraBtn: $('start-camera-btn'),
   startDemoBtn: $('start-demo-btn'),
-  calibrateBtn: $('calibrate-btn'),
   pauseBtn: $('pause-btn'),
   stopBtn: $('stop-btn'),
-  calibOverlay: $('calib-overlay'),
-  calibStepTitle: $('calib-step-title'),
-  calibStepDesc: $('calib-step-desc'),
-  calibBarFill: $('calib-bar-fill'),
-  calibSkipBtn: $('calib-skip-btn'),
   hudDot: $('hud-dot'),
   hudStatusText: $('hud-status-text'),
   hudCalibChip: $('hud-calib-chip'),
@@ -299,6 +292,8 @@ function initDepthWorker() {
       } else if (msg.type === 'depthResult') {
         state.depthBusy = false;
         state.latestDepthGap = msg.depthGap;
+      } else if (msg.type === 'depthSkip') {
+        state.depthBusy = false;
       }
     };
     state.depthWorker.postMessage({ type: 'init' });
@@ -568,13 +563,14 @@ function updateViewBadges() {
     ? `Front 3D + scale${depthTag}`
     : 'Side signed CVA';
 
-  dom.hudCalibChip.textContent = hasModel
-    ? `2-Pose Trained (${state.activeView})`
-    : state.baseline[state.activeView]
-    ? `Calibrated (${state.activeView})`
-    : state.source === 'demo'
-    ? 'Demo baseline'
-    : 'Auto-adapting';
+  dom.hudCalibChip.textContent =
+    state.source === 'idle'
+      ? 'Auto-assess: Standby'
+      : hasModel
+      ? `Auto-learned (${state.activeView})`
+      : state.baseline[state.activeView]
+      ? `Auto-assessed (${state.activeView})`
+      : 'Auto-assessing...';
 }
 
 // --- Feature Extraction ---
@@ -680,16 +676,126 @@ function scorePersonalizedModel(view, feat) {
   return dot / Math.max(0.05, model.normSq);
 }
 
-// --- Continuous Background Auto-Recalibration ---
-function runAutoRecalibration(feat, currentScore) {
-  if (!state.autoAdapt || state.calibPhase !== 0 || state.source === 'idle') return;
+// --- Zero-Click Automatic Startup & Periodic Posture Assessment ---
+function averageSamples(samples, view) {
+  const avg = (key) => {
+    const valid = samples.map((s) => s[key]).filter((v) => v !== null && v !== undefined);
+    return valid.length ? valid.reduce((sum, v) => sum + v, 0) / valid.length : null;
+  };
+  if (view === 'front') {
+    return {
+      noseElev: avg('noseElev'),
+      shoulderWidth: avg('shoulderWidth'),
+      headToShoulderRatio: avg('headToShoulderRatio'),
+      forwardDepthCm: avg('forwardDepthCm'),
+      localDepthGap: avg('localDepthGap'),
+      shoulderTiltDeg: avg('shoulderTiltDeg'),
+    };
+  }
+  return {
+    signedForwardHeadDeg: avg('signedForwardHeadDeg'),
+    signedTorsoDeg: avg('signedTorsoDeg'),
+    shoulderY: avg('shoulderY'),
+  };
+}
 
+function uprightRank(view, feat) {
+  // Higher rank = taller, more stacked, less forward head
+  if (view === 'front') {
+    const depthTerm = feat.forwardDepthCm !== null ? -feat.forwardDepthCm * 0.12 : 0;
+    const localDepthTerm = feat.localDepthGap !== null ? -feat.localDepthGap * 3.0 : 0;
+    return feat.noseElev * 2.2 - feat.headToShoulderRatio * 4.5 + depthTerm + localDepthTerm;
+  }
+  return -feat.signedForwardHeadDeg - feat.signedTorsoDeg * 0.4;
+}
+
+function blendBaseline(view, prev, target, alpha) {
+  if (!prev) return target;
+  const out = {};
+  for (const k of Object.keys(target)) {
+    const pv = prev[k];
+    const tv = target[k];
+    if (tv === null || tv === undefined) out[k] = pv;
+    else if (pv === null || pv === undefined) out[k] = tv;
+    else out[k] = pv * (1 - alpha) + tv * alpha;
+  }
+  return out;
+}
+
+function runPeriodicAssessment(view) {
+  const hist = state.rollingHistory[view];
+  if (!hist || hist.length < 12) return;
+
+  // Sort rolling window by uprightness: top 20% = user's natural stacked posture
+  const sorted = [...hist].sort((a, b) => uprightRank(view, b) - uprightRank(view, a));
+  const topCount = Math.max(3, Math.floor(sorted.length * 0.2));
+  const topSlice = sorted.slice(0, topCount);
+  const uprightEst = averageSamples(topSlice, view);
+
+  state.baseline[view] = blendBaseline(view, state.baseline[view], uprightEst, 0.28);
+  state.assessmentCount += 1;
+
+  // Passively train personalized decision model if natural spread between upright & forward drift is observed
+  const botSlice = sorted.slice(-topCount);
+  const forwardEst = averageSamples(botSlice, view);
+  const uVec = view === 'front' ? toFrontVec(uprightEst) : toSideVec(uprightEst);
+  const fVec = view === 'front' ? toFrontVec(forwardEst) : toSideVec(forwardEst);
+  let normSq = 0;
+  for (let i = 0; i < uVec.length; i++) {
+    const d = fVec[i] - uVec[i];
+    normSq += d * d;
+  }
+  if (normSq > 0.12) {
+    state.decisionModel[view] = { uprightVec: uVec, forwardVec: fVec, normSq };
+  }
+
+  updateViewBadges();
+}
+
+function runAutoAssessment(feat, nowMs) {
+  if (!state.autoAdapt || state.source === 'idle') return;
+  const view = state.activeView;
+  const shouldersLevel = view === 'front' ? feat.shoulderTiltDeg < 8 : true;
+
+  // 1) Zero-click initial assessment on startup (first ~1.5s of steady posture)
+  if (!state.baseline[view]) {
+    if (shouldersLevel) {
+      state.initAssessSamples[view].push(feat);
+      if (state.initAssessSamples[view].length >= 24) {
+        state.baseline[view] = averageSamples(state.initAssessSamples[view], view);
+        state.initAssessSamples[view] = [];
+        state.lastPeriodicAssessAt = nowMs;
+        state.lastAnchor = {
+          shMidX: feat.shMidX,
+          shMidY: feat.shMidY,
+          shoulderWidth: feat.shoulderWidth,
+        };
+        updateViewBadges();
+        showToast(`Posture automatically assessed (${view} view)`);
+      }
+    }
+    return;
+  }
+
+  // 2) Record 1 sample/sec into rolling 45s window & re-assess periodically every 30s
+  if (nowMs - state.lastHistoryPushAt >= 1000 && shouldersLevel) {
+    state.lastHistoryPushAt = nowMs;
+    const hist = state.rollingHistory[view];
+    hist.push(feat);
+    if (hist.length > 45) hist.shift();
+
+    if (nowMs - state.lastPeriodicAssessAt >= 30000 && hist.length >= 12) {
+      state.lastPeriodicAssessAt = nowMs;
+      runPeriodicAssessment(view);
+    }
+  }
+
+  // 3) Instant reposition detection (chair scoot, desk move, or laptop lid tilt)
   const anchor = {
     shMidX: feat.shMidX,
     shMidY: feat.shMidY,
     shoulderWidth: feat.shoulderWidth,
   };
-
   if (!state.lastAnchor) {
     state.lastAnchor = anchor;
     return;
@@ -697,82 +803,33 @@ function runAutoRecalibration(feat, currentScore) {
 
   const posMove = Math.hypot(anchor.shMidX - state.lastAnchor.shMidX, anchor.shMidY - state.lastAnchor.shMidY);
   const scaleMove = Math.abs(anchor.shoulderWidth - state.lastAnchor.shoulderWidth) / Math.max(0.08, state.lastAnchor.shoulderWidth);
-
-  // 1) Detect a significant seating/laptop reposition (chair scoot, desk move, lid tilt)
   const shifted = posMove > 0.11 || scaleMove > 0.16;
-  const shouldersLevel = state.activeView === 'front' ? feat.shoulderTiltDeg < 7 : true;
 
   if (shifted && shouldersLevel) {
     state.shiftSamples.push(feat);
-    if (state.shiftSamples.length >= 28) {
-      // User has stabilized in a new chair/laptop position for ~1.5-2s -> smoothly adopt new anchor
-      const avg = (key) => {
-        const vals = state.shiftSamples.map((s) => s[key]).filter((v) => v !== null && v !== undefined);
-        return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-      };
-
-      if (state.activeView === 'front') {
-        const prev = state.baseline.front || {};
-        state.baseline.front = {
-          noseElev: Math.max(avg('noseElev') ?? 0.72, (prev.noseElev ?? 0.72) * 0.92),
-          shoulderWidth: avg('shoulderWidth') ?? 0.34,
-          headToShoulderRatio: prev.headToShoulderRatio ?? avg('headToShoulderRatio') ?? 0.41,
-          forwardDepthCm: prev.forwardDepthCm ?? avg('forwardDepthCm') ?? 14.0,
-          localDepthGap: avg('localDepthGap') ?? prev.localDepthGap ?? null,
-          shoulderTiltDeg: Math.min(4.0, avg('shoulderTiltDeg') ?? 2.0),
-        };
-      } else {
-        state.baseline.side = {
-          signedForwardHeadDeg: Math.min(10, avg('signedForwardHeadDeg') ?? 7),
-          signedTorsoDeg: Math.min(8, avg('signedTorsoDeg') ?? 4),
-          shoulderY: avg('shoulderY') ?? 0.48,
-        };
-      }
-
+    if (state.shiftSamples.length >= 26) {
+      const shiftedEst = averageSamples(state.shiftSamples, view);
+      state.baseline[view] = blendBaseline(view, state.baseline[view], shiftedEst, 0.55);
       state.lastAnchor = anchor;
       state.shiftSamples = [];
-      state.lastAdaptedAt = performance.now();
-      dom.hudCalibChip.textContent = `Auto-adapted (${state.activeView})`;
-      showToast('Position shift detected — baseline updated automatically');
+      state.lastPeriodicAssessAt = nowMs;
+      updateViewBadges();
+      showToast('Position shift detected — baseline auto-updated');
     }
   } else {
     state.shiftSamples = [];
   }
-
-  // 2) Slow rolling upright-envelope update (only blends when sitting tall, never learns a slouch)
-  if (currentScore >= 86 && shouldersLevel) {
-    state.uprightEnvelopeSec += 1 / 30;
-    if (state.uprightEnvelopeSec >= 15) {
-      state.uprightEnvelopeSec = 0;
-      const alpha = 0.08;
-      if (state.activeView === 'front' && state.baseline.front) {
-        const b = state.baseline.front;
-        b.shoulderWidth = b.shoulderWidth * (1 - alpha) + feat.shoulderWidth * alpha;
-        // Only adapt noseElev upward or very gently so slouching never lowers the bar
-        if (feat.noseElev >= b.noseElev * 0.96) {
-          b.noseElev = b.noseElev * (1 - alpha) + feat.noseElev * alpha;
-        }
-        if (feat.localDepthGap !== null && b.localDepthGap !== null) {
-          b.localDepthGap = b.localDepthGap * (1 - alpha) + feat.localDepthGap * alpha;
-        }
-      }
-      state.lastAnchor = anchor;
-    }
-  }
 }
 
 // --- Harsher, Directional Posture Evaluation ---
-function evaluatePosture(lm, worldLm) {
+function evaluatePosture(lm, worldLm, nowMs) {
   const sensMult = state.alerts.sensitivity === 1 ? 0.82 : state.alerts.sensitivity === 3 ? 1.3 : 1.05;
 
   if (state.activeView === 'front') {
     const f = extractFrontFeatures(lm, worldLm);
     if (!f) return null;
 
-    if (state.calibPhase > 0) {
-      state.calibSamples.push(f);
-      return null;
-    }
+    runAutoAssessment(f, nowMs);
 
     const base = state.baseline.front || {
       noseElev: 0.72,
@@ -865,8 +922,6 @@ function evaluatePosture(lm, worldLm) {
 
     const score = clamp(100 - (forwardPenalty + headDropPenalty + tiltPenalty), 4, 100);
 
-    runAutoRecalibration(f, score);
-
     let issue = 'Aligned';
     let cue = isReclined
       ? 'Relaxed & back — no forward-head strain detected.'
@@ -908,10 +963,7 @@ function evaluatePosture(lm, worldLm) {
     const s = extractSideFeatures(lm);
     if (!s) return null;
 
-    if (state.calibPhase > 0) {
-      state.calibSamples.push(s);
-      return null;
-    }
+    runAutoAssessment(s, nowMs);
 
     const base = state.baseline.side || {
       signedForwardHeadDeg: 7,
@@ -959,8 +1011,6 @@ function evaluatePosture(lm, worldLm) {
     // 3. Airway & Diaphragm Opening
     const airwayScore = clamp(100 - (fhPenalty * 0.95 + torsoPenalty * 1.1), 8, 100);
     const score = clamp(100 - (fhPenalty + torsoPenalty), 4, 100);
-
-    runAutoRecalibration(s, score);
 
     let issue = 'Aligned';
     let cue =
@@ -1430,85 +1480,6 @@ function handleSecondTick(nowMs) {
   }
 }
 
-// --- 2-Step Guided Calibration (Trains Personalized Decision Classifier) ---
-function averageSamples(samples, view) {
-  const avg = (key) => {
-    const valid = samples.map((s) => s[key]).filter((v) => v !== null && v !== undefined);
-    return valid.length ? valid.reduce((sum, v) => sum + v, 0) / valid.length : null;
-  };
-  if (view === 'front') {
-    return {
-      noseElev: avg('noseElev'),
-      shoulderWidth: avg('shoulderWidth'),
-      headToShoulderRatio: avg('headToShoulderRatio'),
-      forwardDepthCm: avg('forwardDepthCm'),
-      localDepthGap: avg('localDepthGap'),
-      shoulderTiltDeg: avg('shoulderTiltDeg'),
-    };
-  }
-  return {
-    signedForwardHeadDeg: avg('signedForwardHeadDeg'),
-    signedTorsoDeg: avg('signedTorsoDeg'),
-    shoulderY: avg('shoulderY'),
-  };
-}
-
-function startCalibration() {
-  if (state.source === 'idle') return;
-  state.calibPhase = 1;
-  state.calibSamples = [];
-  state.calibUprightTemp = null;
-  dom.calibStepTitle.textContent = 'Step 1 of 2: Sit tall & hold steady';
-  dom.calibStepDesc.textContent = 'Locking your personal upright baseline...';
-  dom.calibSkipBtn.classList.add('hidden');
-  dom.calibBarFill.style.width = '0%';
-  dom.calibOverlay.classList.remove('hidden');
-}
-
-function advanceCalibrationPhase() {
-  const view = state.activeView;
-  if (state.calibPhase === 1) {
-    const upright = averageSamples(state.calibSamples, view);
-    state.baseline[view] = upright;
-    state.calibUprightTemp = upright;
-
-    // Move to Step 2: optional forward-head sample to train personalized classifier
-    state.calibPhase = 2;
-    state.calibSamples = [];
-    dom.calibStepTitle.textContent = 'Step 2 of 2: Jut your head forward slightly';
-    dom.calibStepDesc.textContent = 'Teaches the local decision model what your forward-head slouch looks like...';
-    dom.calibSkipBtn.classList.remove('hidden');
-    dom.calibBarFill.style.width = '0%';
-  } else if (state.calibPhase === 2) {
-    const forward = averageSamples(state.calibSamples, view);
-    const uVec = view === 'front' ? toFrontVec(state.calibUprightTemp) : toSideVec(state.calibUprightTemp);
-    const fVec = view === 'front' ? toFrontVec(forward) : toSideVec(forward);
-    let normSq = 0;
-    for (let i = 0; i < uVec.length; i++) {
-      const d = fVec[i] - uVec[i];
-      normSq += d * d;
-    }
-    if (normSq > 0.04) {
-      state.decisionModel[view] = { uprightVec: uVec, forwardVec: fVec, normSq };
-      showToast(`Personalized 2-pose decision model trained (${view})`);
-    } else {
-      showToast(`Upright baseline saved (${view})`);
-    }
-    state.calibPhase = 0;
-    dom.calibOverlay.classList.add('hidden');
-    updateViewBadges();
-  }
-}
-
-function skipCalibrationStep2() {
-  if (state.calibPhase === 2) {
-    state.calibPhase = 0;
-    dom.calibOverlay.classList.add('hidden');
-    updateViewBadges();
-    showToast(`Upright baseline locked for ${state.activeView} view`);
-  }
-}
-
 // --- Main Tracking Loop ---
 function tick(nowMs) {
   if (state.source === 'idle') return;
@@ -1539,15 +1510,8 @@ function tick(nowMs) {
     updateActiveViewFromClassifier(landmarks, worldLandmarks);
     maybeRunDepthEstimate(nowMs, landmarks);
 
-    const evalRes = evaluatePosture(landmarks, worldLandmarks);
-    if (state.calibPhase > 0) {
-      const targetFrames = state.calibPhase === 1 ? 22 : 26;
-      const pct = Math.min(100, (state.calibSamples.length / targetFrames) * 100);
-      dom.calibBarFill.style.width = `${pct}%`;
-      if (state.calibSamples.length >= targetFrames) {
-        advanceCalibrationPhase();
-      }
-    } else if (evalRes) {
+    const evalRes = evaluatePosture(landmarks, worldLandmarks, nowMs);
+    if (evalRes) {
       updateMetricsUI(evalRes);
     }
     renderStage(landmarks, evalRes);
@@ -1611,7 +1575,6 @@ function syncCanvasSize() {
 }
 
 function setControlsActive(active) {
-  dom.calibrateBtn.disabled = !active;
   dom.pauseBtn.disabled = !active;
   dom.stopBtn.disabled = !active;
   dom.stageEmpty.classList.toggle('hidden', active);
@@ -1680,8 +1643,6 @@ function stopTracking() {
   dom.video.srcObject = null;
   state.source = 'idle';
   state.paused = false;
-  state.calibPhase = 0;
-  dom.calibOverlay.classList.add('hidden');
   dom.stageCueBanner.classList.add('hidden');
   dom.demoStrip.classList.add('hidden');
   dom.pauseBtn.textContent = 'Pause';
@@ -1785,8 +1746,6 @@ dom.privacyBlurBtn.addEventListener('click', () => {
 dom.resetSessionBtn.addEventListener('click', resetSession);
 dom.startCameraBtn.addEventListener('click', startCamera);
 dom.startDemoBtn.addEventListener('click', startDemo);
-dom.calibrateBtn.addEventListener('click', startCalibration);
-dom.calibSkipBtn.addEventListener('click', skipCalibrationStep2);
 
 dom.pauseBtn.addEventListener('click', () => {
   state.paused = !state.paused;

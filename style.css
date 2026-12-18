@@ -1115,3 +1115,36 @@
   min-width: 96px;
   text-align: right;
 }
+
+/* Collapsible Top-Right Settings Drawer */
+.settings-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(14, 19, 17, 0.36);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  z-index: 90;
+}
+
+.settings-backdrop.hidden,
+.settings-drawer.hidden {
+  display: none;
+}
+
+.settings-drawer {
+  position: fixed;
+  top: 68px;
+  right: var(--space-4);
+  width: min(390px, calc(100vw - 24px));
+  max-height: calc(100vh - 88px);
+  overflow-y: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg, 0 18px 42px rgba(0, 0, 0, 0.18));
+  z-index: 100;
+}
+
+.settings-drawer-body {
+  padding-top: var(--space-3);
+}

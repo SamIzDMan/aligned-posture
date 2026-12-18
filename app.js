@@ -60,7 +60,10 @@ const state = {
   lastAnchor: null, // { shMidX, shMidY, shoulderWidth }
   shiftSamples: [],
 
-  // Live metrics (EMA-smoothed)
+  // Live metrics (EMA-smoothed) & calm UI pacing
+  smoothedLm: null,
+  smoothedWorldLm: null,
+  lastUiUpdateAt: 0,
   liveScore: null,
   postureState: 'idle',
   primaryIssue: '',
@@ -108,6 +111,10 @@ const dom = {
   modeSideBtn: $('mode-side-btn'),
   themeToggleBtn: $('theme-toggle-btn'),
   themeIcon: $('theme-icon'),
+  settingsToggleBtn: $('settings-toggle-btn'),
+  settingsCloseBtn: $('settings-close-btn'),
+  settingsDrawer: $('settings-drawer'),
+  settingsBackdrop: $('settings-backdrop'),
   monitorCard: $('monitor-card'),
   stageModeTitle: $('stage-mode-title'),
   detectedViewBadge: $('detected-view-badge'),
@@ -328,8 +335,8 @@ function maybeRunDepthEstimate(nowMs, lm) {
   ) {
     return;
   }
-  // Run once every 1.4 seconds off the main thread
-  if (nowMs - state.lastDepthAt < 1400) return;
+  // Run once every 2.2 seconds off the main thread so video frame pacing stays silky smooth
+  if (nowMs - state.lastDepthAt < 2200) return;
   if (!lm[0] || !lm[11] || !lm[12]) return;
 
   state.lastDepthAt = nowMs;
@@ -605,7 +612,7 @@ function updateActiveViewFromClassifier(lm, worldLm) {
       state.pendingView = targetView;
       state.pendingFrames = 1;
     }
-    if (state.pendingFrames >= 12) {
+    if (state.pendingFrames >= 28) {
       applyResolvedView(targetView, cls.facing, true);
       state.pendingView = null;
       state.pendingFrames = 0;
@@ -625,9 +632,10 @@ function applyResolvedView(view, facingLabel, announce) {
   state.facingLabel = facingLabel;
   state.liveScore = null;
   state.lastAnchor = null;
-  state.shiftSteadySec = 0;
+  state.smoothedLm = null;
+  state.smoothedWorldLm = null;
 
-  dom.video.classList.toggle('no-mirror', view === 'side');
+  // Keep camera orientation consistent across Front and Side (never mirror-flip on view switch)
   updateViewBadges();
 
   if (announce && state.source !== 'idle') {
@@ -1367,10 +1375,9 @@ function renderStage(lm, evalResult) {
     ctx.fillStyle = '#111614';
     ctx.fillRect(0, 0, w, h);
     ctx.save();
-    if (state.activeView === 'front') {
-      ctx.translate(drawX * 2 + drawW, 0);
-      ctx.scale(-1, 1);
-    }
+    // Always mirror the user-facing camera consistently so switching Front <-> Side never flips the feed
+    ctx.translate(drawX * 2 + drawW, 0);
+    ctx.scale(-1, 1);
     ctx.drawImage(dom.video, drawX, drawY, drawW, drawH);
     ctx.restore();
     ctx.fillStyle = 'rgba(14, 19, 17, 0.14)';
@@ -1419,7 +1426,7 @@ function renderStage(lm, evalResult) {
   const strokeColor = score >= 80 ? '#4ca893' : score >= 55 ? '#e09a45' : '#e06a5a';
 
   const toPx = (pt) => {
-    const mirror = state.source === 'camera' && state.activeView === 'front';
+    const mirror = state.source === 'camera';
     return {
       x: drawX + (mirror ? 1 - pt.x : pt.x) * drawW,
       y: drawY + pt.y * drawH,
@@ -1591,20 +1598,56 @@ function renderStage(lm, evalResult) {
   }
 }
 
-// --- UI Sync ---
-function updateMetricsUI(evalResult) {
+// --- Landmark EMA Smoothing (Eliminates Skeleton & Score Jitter) ---
+function smoothLandmarks(raw, prev, alpha = 0.28) {
+  if (!raw) return null;
+  if (!prev || prev.length !== raw.length) {
+    return raw.map((p) => ({ x: p.x, y: p.y, z: p.z ?? 0, visibility: p.visibility ?? 0.9 }));
+  }
+  return raw.map((p, i) => {
+    const q = prev[i];
+    return {
+      x: q.x + (p.x - q.x) * alpha,
+      y: q.y + (p.y - q.y) * alpha,
+      z: q.z + ((p.z ?? 0) - q.z) * alpha,
+      visibility: p.visibility ?? q.visibility ?? 0.9,
+    };
+  });
+}
+
+// --- UI Sync (Calm Pacing + State Hysteresis) ---
+function updateMetricsUI(evalResult, nowMs = performance.now()) {
   if (!evalResult) return;
 
   state.liveScore =
     state.liveScore === null
       ? evalResult.score
-      : state.liveScore * 0.74 + evalResult.score * 0.26;
+      : state.liveScore * 0.91 + evalResult.score * 0.09;
 
   const rounded = Math.round(state.liveScore);
-  const pState = rounded >= 80 ? 'aligned' : rounded >= 55 ? 'drift' : 'slouch';
+
+  // Hysteresis prevents rapid flicker when hovering near 80 or 55
+  let pState = state.postureState;
+  if (pState === 'idle') {
+    pState = rounded >= 80 ? 'aligned' : rounded >= 55 ? 'drift' : 'slouch';
+  } else if (pState === 'aligned') {
+    if (rounded < 54) pState = 'slouch';
+    else if (rounded < 78) pState = 'drift';
+  } else if (pState === 'drift') {
+    if (rounded >= 83) pState = 'aligned';
+    else if (rounded < 54) pState = 'slouch';
+  } else if (pState === 'slouch') {
+    if (rounded >= 83) pState = 'aligned';
+    else if (rounded >= 60) pState = 'drift';
+  }
+
   state.postureState = pState;
   state.primaryIssue = evalResult.issue;
   state.signals = evalResult.signals;
+
+  // Pace DOM repaints to ~6 Hz (every 165ms) so digits & bars glide calmly
+  if (nowMs - state.lastUiUpdateAt < 165) return;
+  state.lastUiUpdateAt = nowMs;
 
   const offset = RING_CIRCUMFERENCE * (1 - rounded / 100);
   dom.scoreRingArc.style.strokeDashoffset = offset.toFixed(2);
@@ -1798,14 +1841,20 @@ function tick(nowMs) {
   }
 
   if (landmarks) {
-    updateActiveViewFromClassifier(landmarks, worldLandmarks);
-    maybeRunDepthEstimate(nowMs, landmarks);
+    // Smooth 2D & 3D landmarks with EMA so both skeleton & metrics stay butter-smooth
+    state.smoothedLm = smoothLandmarks(landmarks, state.smoothedLm, 0.28);
+    state.smoothedWorldLm = worldLandmarks
+      ? smoothLandmarks(worldLandmarks, state.smoothedWorldLm, 0.24)
+      : null;
 
-    const evalRes = evaluatePosture(landmarks, worldLandmarks, nowMs);
+    updateActiveViewFromClassifier(state.smoothedLm, state.smoothedWorldLm);
+    maybeRunDepthEstimate(nowMs, state.smoothedLm);
+
+    const evalRes = evaluatePosture(state.smoothedLm, state.smoothedWorldLm, nowMs);
     if (evalRes) {
-      updateMetricsUI(evalRes);
+      updateMetricsUI(evalRes, nowMs);
     }
-    renderStage(landmarks, evalRes);
+    renderStage(state.smoothedLm, evalRes);
   }
 
   if (nowMs - state.lastSampleTime >= 1000) {
@@ -1965,6 +2014,8 @@ function stopTracking() {
   dom.video.srcObject = null;
   state.lastVideoW = 0;
   state.lastVideoH = 0;
+  state.smoothedLm = null;
+  state.smoothedWorldLm = null;
   if (dom.canvas.parentElement) dom.canvas.parentElement.style.aspectRatio = '';
   state.source = 'idle';
   state.paused = false;
@@ -2059,6 +2110,24 @@ dom.themeToggleBtn.addEventListener('click', () => {
       ? '<circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>'
       : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
   updateChartTheme();
+});
+
+function setSettingsOpen(open) {
+  dom.settingsDrawer.classList.toggle('hidden', !open);
+  dom.settingsBackdrop.classList.toggle('hidden', !open);
+  dom.settingsToggleBtn.setAttribute('aria-expanded', String(open));
+}
+
+dom.settingsToggleBtn.addEventListener('click', () => {
+  const isOpen = !dom.settingsDrawer.classList.contains('hidden');
+  setSettingsOpen(!isOpen);
+});
+dom.settingsCloseBtn.addEventListener('click', () => setSettingsOpen(false));
+dom.settingsBackdrop.addEventListener('click', () => setSettingsOpen(false));
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !dom.settingsDrawer.classList.contains('hidden')) {
+    setSettingsOpen(false);
+  }
 });
 
 dom.privacyBlurBtn.addEventListener('click', () => {

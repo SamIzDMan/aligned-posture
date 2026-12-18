@@ -34,10 +34,11 @@ function formatDurationHuman(totalSec) {
   return `${sec}s`;
 }
 
-function formatShortTime(tsMs) {
+function formatShortTime(tsMs, includeSeconds = false) {
   return new Date(tsMs).toLocaleTimeString([], {
     hour: 'numeric',
     minute: '2-digit',
+    ...(includeSeconds ? { second: '2-digit' } : {}),
   });
 }
 
@@ -78,7 +79,11 @@ function triggerDownload(blob, filename) {
  * Computes full-session statistics, breakdown, and plain-English ergonomic insights.
  */
 export function buildExportSummary(state) {
-  const timeline = Array.isArray(state.timeline) ? state.timeline : [];
+  const timeline = Array.isArray(state.history) && state.history.length > 0
+    ? state.history
+    : Array.isArray(state.timeline)
+      ? state.timeline
+      : [];
   const episodes = Array.isArray(state.episodes) ? state.episodes : [];
   const nowMs = Date.now();
 
@@ -213,10 +218,11 @@ export function buildExportSummary(state) {
     );
   }
 
+  const showSec = endMs - startMs < 120000;
   const periodLabel =
-    hasTimeline && endMs - startMs >= 60000
-      ? `${formatShortTime(startMs)} – ${formatShortTime(endMs)}`
-      : `${formatShortTime(startMs)}`;
+    hasTimeline && endMs > startMs
+      ? `${formatShortTime(startMs, showSec)} – ${formatShortTime(endMs, showSec)}`
+      : `${formatShortTime(startMs, showSec)}`;
 
   return {
     hasData: hasTimeline || state.scoreCount > 0,
@@ -224,6 +230,7 @@ export function buildExportSummary(state) {
     episodes,
     startMs,
     endMs,
+    showSec,
     dateStamp: formatDateStamp(endMs),
     dateLabel: formatPrettyDate(endMs),
     periodLabel,
@@ -234,7 +241,7 @@ export function buildExportSummary(state) {
     alignedPct,
     driftPct,
     slouchPct,
-    alertsTriggered: state.alertsTriggered || 0,
+    alertsTriggered: state.alertCount ?? state.alertsTriggered ?? 0,
     avgRecoverySec,
     topCause,
     causeBreakdown,
@@ -400,12 +407,12 @@ export async function exportShareCardPng(state, showToast) {
   // Score digits inside ring
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffffff';
-  ctx.font = `700 108px ${fontSans}`;
-  ctx.fillText(String(s.avgScore), cx, cy + 28);
+  ctx.font = `700 104px ${fontSans}`;
+  ctx.fillText(String(s.avgScore), cx, cy + 24);
 
-  ctx.fillStyle = 'rgba(220, 236, 230, 0.55)';
-  ctx.font = `600 24px ${fontSans}`;
-  ctx.fillText('POSTURE SCORE / 100', cx, cy + 68);
+  ctx.fillStyle = 'rgba(220, 236, 230, 0.62)';
+  ctx.font = `600 19px ${fontSans}`;
+  ctx.fillText('POSTURE SCORE / 100', cx, cy + 62);
 
   // Grade badge below ring
   const badgeText = s.gradeLabel.toUpperCase();
@@ -484,7 +491,11 @@ export async function exportShareCardPng(state, showToast) {
   ctx.textAlign = 'right';
   ctx.fillStyle = 'rgba(220, 236, 230, 0.5)';
   ctx.font = `500 18px ${fontSans}`;
-  ctx.fillText(`${formatShortTime(s.startMs)}  →  ${formatShortTime(s.endMs)}`, W - 114, chartCardY + 38);
+  ctx.fillText(
+    `${formatShortTime(s.startMs, s.showSec)}  →  ${formatShortTime(s.endMs, s.showSec)}`,
+    W - 114,
+    chartCardY + 38
+  );
 
   const plotX = 114;
   const plotY = chartCardY + 58;
@@ -701,11 +712,15 @@ function renderPdfTimelineChart(s) {
   ctx.fillStyle = '#64746f';
   ctx.font = `500 20px ${font}`;
   ctx.textAlign = 'left';
-  ctx.fillText(formatShortTime(s.startMs), padL, H - 16);
+  ctx.fillText(formatShortTime(s.startMs, s.showSec), padL, H - 16);
   ctx.textAlign = 'center';
-  ctx.fillText(formatShortTime(Math.round((s.startMs + s.endMs) / 2)), padL + plotW / 2, H - 16);
+  ctx.fillText(
+    formatShortTime(Math.round((s.startMs + s.endMs) / 2), s.showSec),
+    padL + plotW / 2,
+    H - 16
+  );
   ctx.textAlign = 'right';
-  ctx.fillText(formatShortTime(s.endMs), padL + plotW, H - 16);
+  ctx.fillText(formatShortTime(s.endMs, s.showSec), padL + plotW, H - 16);
 
   return canvas.toDataURL('image/png');
 }

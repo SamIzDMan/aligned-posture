@@ -60,10 +60,15 @@ const state = {
   lastAnchor: null, // { shMidX, shMidY, shoulderWidth }
   shiftSamples: [],
 
-  // Live metrics (EMA-smoothed) & calm UI pacing
+  // Live metrics (EMA-smoothed), calm UI pacing, off-screen auto-pause & primary-person lock
   smoothedLm: null,
   smoothedWorldLm: null,
   lastUiUpdateAt: 0,
+  isAway: false,
+  lastPersonSeenAt: 0,
+  awaySinceAt: 0,
+  returnFrames: 0,
+  primarySubject: null, // { cx, cy, scale }
   liveScore: null,
   postureState: 'idle',
   primaryIssue: '',
@@ -1765,7 +1770,14 @@ function renderEpisodeLog() {
 
 // --- 1-Second Session Accounting & Alert Logic ---
 function handleSecondTick(nowMs) {
-  if (state.liveScore === null || state.calibPhase > 0) return;
+  if (
+    state.isAway ||
+    state.liveScore === null ||
+    state.calibPhase > 0 ||
+    (state.source === 'camera' && state.lastPersonSeenAt > 0 && nowMs - state.lastPersonSeenAt > 650)
+  ) {
+    return;
+  }
 
   state.activeSeconds += 1;
   state.scoreSum += state.liveScore;
@@ -1814,6 +1826,136 @@ function handleSecondTick(nowMs) {
   }
 }
 
+// --- Off-Screen Detection & Multi-Person Primary Subject Lock ---
+function isPersonInFrame(lm) {
+  if (!lm || lm.length < 13) return false;
+  const nose = lm[0];
+  const lEar = lm[7];
+  const rEar = lm[8];
+  const lSh = lm[11];
+  const rSh = lm[12];
+
+  const inBounds = (p) =>
+    p &&
+    (p.visibility ?? 0.9) >= 0.35 &&
+    p.x >= 0.01 &&
+    p.x <= 0.99 &&
+    p.y >= 0.01 &&
+    p.y <= 0.99;
+
+  const hasHead = inBounds(nose) || inBounds(lEar) || inBounds(rEar);
+  const hasShoulder = inBounds(lSh) || inBounds(rSh);
+  if (!hasHead || !hasShoulder) return false;
+
+  const headPt = inBounds(nose) ? nose : inBounds(lEar) ? lEar : rEar;
+  const shX =
+    inBounds(lSh) && inBounds(rSh) ? (lSh.x + rSh.x) / 2 : inBounds(lSh) ? lSh.x : rSh.x;
+  const shY =
+    inBounds(lSh) && inBounds(rSh) ? (lSh.y + rSh.y) / 2 : inBounds(lSh) ? lSh.y : rSh.y;
+  const shW = inBounds(lSh) && inBounds(rSh) ? Math.hypot(rSh.x - lSh.x, rSh.y - lSh.y) : 0;
+  const headToSh = Math.hypot(headPt.x - shX, headPt.y - shY);
+  const scale = Math.max(shW, headToSh);
+
+  // Reject tiny far-away background figures (< 4% of frame)
+  return scale >= 0.04;
+}
+
+function extractSubjectDescriptor(lm) {
+  const nose = lm[0];
+  const lSh = lm[11];
+  const rSh = lm[12];
+  const lVis = (lSh?.visibility ?? 0.9) >= 0.35;
+  const rVis = (rSh?.visibility ?? 0.9) >= 0.35;
+  const cx = lVis && rVis ? (lSh.x + rSh.x) / 2 : lVis ? lSh.x : rVis ? rSh.x : nose.x;
+  const cy = lVis && rVis ? (lSh.y + rSh.y) / 2 : lVis ? lSh.y : rVis ? rSh.y : nose.y;
+  const shW = lVis && rVis ? Math.hypot(rSh.x - lSh.x, rSh.y - lSh.y) : 0;
+  const headToSh = nose ? Math.hypot(nose.x - cx, nose.y - cy) : 0;
+  return { cx, cy, scale: Math.max(shW, headToSh) };
+}
+
+function selectPrimaryPose(allLandmarks, allWorldLandmarks) {
+  if (!allLandmarks || allLandmarks.length === 0) return null;
+
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+  let bestDesc = null;
+
+  for (let i = 0; i < allLandmarks.length; i++) {
+    const lm = allLandmarks[i];
+    if (!isPersonInFrame(lm)) continue;
+    const desc = extractSubjectDescriptor(lm);
+
+    // Prefer the largest (closest foreground) and most centered person
+    let rank = desc.scale * 2.4 - Math.hypot(desc.cx - 0.5, desc.cy - 0.48) * 0.6;
+
+    // Strong continuity bonus to stay locked onto the main person when others enter frame
+    if (state.primarySubject) {
+      const dist = Math.hypot(
+        desc.cx - state.primarySubject.cx,
+        desc.cy - state.primarySubject.cy
+      );
+      const scaleDiff = Math.abs(desc.scale - state.primarySubject.scale);
+      rank += Math.max(0, 1.45 - dist * 3.0 - scaleDiff * 2.0);
+    }
+
+    if (rank > bestScore) {
+      bestScore = rank;
+      bestIdx = i;
+      bestDesc = desc;
+    }
+  }
+
+  if (bestIdx === -1) return null;
+
+  if (!state.primarySubject) {
+    state.primarySubject = bestDesc;
+  } else {
+    state.primarySubject = {
+      cx: state.primarySubject.cx * 0.8 + bestDesc.cx * 0.2,
+      cy: state.primarySubject.cy * 0.8 + bestDesc.cy * 0.2,
+      scale: state.primarySubject.scale * 0.8 + bestDesc.scale * 0.2,
+    };
+  }
+
+  return {
+    landmarks: allLandmarks[bestIdx],
+    worldLandmarks: allWorldLandmarks?.[bestIdx] || null,
+  };
+}
+
+function enterAwayState(nowMs) {
+  if (state.isAway) return;
+  state.isAway = true;
+  state.awaySinceAt = nowMs;
+  state.returnFrames = 0;
+  state.slouchStreakSec = 0;
+  state.activeEpisode = null;
+  state.smoothedLm = null;
+  state.smoothedWorldLm = null;
+  state.primarySubject = null;
+
+  dom.stageCueBanner.classList.add('hidden');
+  dom.hudDot.className = 'hud-dot';
+  dom.hudStatusText.textContent = 'Away — Auto-Paused';
+  dom.liveScoreHeadline.textContent = 'Off-Screen · Paused';
+  dom.liveScoreTip.textContent =
+    'Step back into view to automatically resume tracking. Away time is not counted against your score.';
+  dom.kpiStateBadge.textContent = 'Away';
+  dom.kpiStateBadge.className = 'status-badge idle';
+}
+
+function exitAwayState() {
+  if (!state.isAway) return;
+  state.isAway = false;
+  state.returnFrames = 0;
+  state.smoothedLm = null;
+  state.smoothedWorldLm = null;
+  state.liveScore = null;
+  state.slouchStreakSec = 0;
+  state.lastUiUpdateAt = 0;
+  showToast('Back in frame — tracking resumed');
+}
+
 // --- Main Tracking Loop ---
 function tick(nowMs) {
   if (state.source === 'idle') return;
@@ -1831,9 +1973,10 @@ function tick(nowMs) {
     if (dom.video.currentTime !== state.lastVideoTime) {
       state.lastVideoTime = dom.video.currentTime;
       const result = state.poseLandmarker.detectForVideo(dom.video, nowMs);
-      if (result?.landmarks?.length > 0) {
-        landmarks = result.landmarks[0];
-        worldLandmarks = result.worldLandmarks?.[0] || null;
+      const picked = selectPrimaryPose(result?.landmarks, result?.worldLandmarks);
+      if (picked) {
+        landmarks = picked.landmarks;
+        worldLandmarks = picked.worldLandmarks;
       }
     } else {
       return;
@@ -1841,6 +1984,16 @@ function tick(nowMs) {
   }
 
   if (landmarks) {
+    state.lastPersonSeenAt = nowMs;
+    if (state.isAway) {
+      state.returnFrames += 1;
+      renderStage(null, null);
+      if (state.returnFrames < 6) {
+        return;
+      }
+      exitAwayState();
+    }
+
     // Smooth 2D & 3D landmarks with EMA so both skeleton & metrics stay butter-smooth
     state.smoothedLm = smoothLandmarks(landmarks, state.smoothedLm, 0.28);
     state.smoothedWorldLm = worldLandmarks
@@ -1855,6 +2008,16 @@ function tick(nowMs) {
       updateMetricsUI(evalRes, nowMs);
     }
     renderStage(state.smoothedLm, evalRes);
+  } else if (state.source === 'camera') {
+    // Person left the frame — keep video live without stale skeleton and auto-pause cleanly
+    renderStage(null, null);
+    state.returnFrames = 0;
+    state.slouchStreakSec = 0;
+    if (!state.isAway) {
+      if (state.lastPersonSeenAt === 0 || nowMs - state.lastPersonSeenAt >= 1000) {
+        enterAwayState(nowMs);
+      }
+    }
   }
 
   if (nowMs - state.lastSampleTime >= 1000) {
@@ -1880,7 +2043,7 @@ async function ensurePoseLandmarker() {
       state.poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
         baseOptions: { modelAssetPath: POSE_MODEL_URL, delegate: 'GPU' },
         runningMode: 'VIDEO',
-        numPoses: 1,
+        numPoses: 3,
         minPoseDetectionConfidence: 0.5,
         minPosePresenceConfidence: 0.5,
         minTrackingConfidence: 0.5,
@@ -1889,7 +2052,7 @@ async function ensurePoseLandmarker() {
       state.poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
         baseOptions: { modelAssetPath: POSE_MODEL_URL, delegate: 'CPU' },
         runningMode: 'VIDEO',
-        numPoses: 1,
+        numPoses: 3,
         minPoseDetectionConfidence: 0.5,
         minPosePresenceConfidence: 0.5,
         minTrackingConfidence: 0.5,
@@ -2016,6 +2179,11 @@ function stopTracking() {
   state.lastVideoH = 0;
   state.smoothedLm = null;
   state.smoothedWorldLm = null;
+  state.isAway = false;
+  state.lastPersonSeenAt = 0;
+  state.awaySinceAt = 0;
+  state.returnFrames = 0;
+  state.primarySubject = null;
   if (dom.canvas.parentElement) dom.canvas.parentElement.style.aspectRatio = '';
   state.source = 'idle';
   state.paused = false;

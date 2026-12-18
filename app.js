@@ -1337,16 +1337,44 @@ function renderStage(lm, evalResult) {
   const h = dom.canvas.height;
   ctx.clearRect(0, 0, w, h);
 
+  // Compute aspect-preserving draw rect first so video & skeleton share exact geometry
+  let drawX = 0;
+  let drawY = 0;
+  let drawW = w;
+  let drawH = h;
+  if (state.source === 'camera' && dom.video.videoWidth > 0 && dom.video.videoHeight > 0) {
+    const vw = dom.video.videoWidth;
+    const vh = dom.video.videoHeight;
+    if (vw !== state.lastVideoW || vh !== state.lastVideoH) {
+      state.lastVideoW = vw;
+      state.lastVideoH = vh;
+      syncStageAspectToVideo(vw, vh);
+    }
+    const videoRatio = vw / vh;
+    const canvasRatio = w / h;
+    if (canvasRatio > videoRatio) {
+      drawH = h;
+      drawW = h * videoRatio;
+      drawX = (w - drawW) / 2;
+    } else {
+      drawW = w;
+      drawH = w / videoRatio;
+      drawY = (h - drawH) / 2;
+    }
+  }
+
   if (state.source === 'camera' && !state.skeletonOnly && dom.video.readyState >= 2) {
+    ctx.fillStyle = '#111614';
+    ctx.fillRect(0, 0, w, h);
     ctx.save();
     if (state.activeView === 'front') {
-      ctx.translate(w, 0);
+      ctx.translate(drawX * 2 + drawW, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(dom.video, 0, 0, w, h);
+    ctx.drawImage(dom.video, drawX, drawY, drawW, drawH);
     ctx.restore();
-    ctx.fillStyle = 'rgba(14, 19, 17, 0.18)';
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(14, 19, 17, 0.14)';
+    ctx.fillRect(drawX, drawY, drawW, drawH);
   } else {
     const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, '#19221f');
@@ -1393,8 +1421,8 @@ function renderStage(lm, evalResult) {
   const toPx = (pt) => {
     const mirror = state.source === 'camera' && state.activeView === 'front';
     return {
-      x: (mirror ? 1 - pt.x : pt.x) * w,
-      y: pt.y * h,
+      x: drawX + (mirror ? 1 - pt.x : pt.x) * drawW,
+      y: drawY + pt.y * drawH,
     };
   };
 
@@ -1831,10 +1859,25 @@ async function ensurePoseLandmarker() {
 }
 
 // --- Session Start / Stop ---
+function syncStageAspectToVideo(vw, vh) {
+  const wrap = dom.canvas.parentElement;
+  if (!wrap || !vw || !vh) return;
+  wrap.style.aspectRatio = `${vw} / ${vh}`;
+  syncCanvasSize();
+}
+
 function syncCanvasSize() {
-  const rect = dom.canvas.parentElement.getBoundingClientRect();
-  dom.canvas.width = Math.max(640, Math.round(rect.width));
-  dom.canvas.height = Math.max(400, Math.round(rect.height));
+  const wrap = dom.canvas.parentElement;
+  if (!wrap) return;
+  const rect = wrap.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const nextW = Math.round(rect.width * dpr);
+  const nextH = Math.round(rect.height * dpr);
+  if (dom.canvas.width !== nextW || dom.canvas.height !== nextH) {
+    dom.canvas.width = nextW;
+    dom.canvas.height = nextH;
+  }
 }
 
 function setControlsActive(active) {
@@ -1871,7 +1914,15 @@ async function startCamera() {
     dom.video.srcObject = stream;
     await dom.video.play();
 
-    syncCanvasSize();
+    state.lastVideoW = 0;
+    state.lastVideoH = 0;
+    if (dom.video.videoWidth > 0 && dom.video.videoHeight > 0) {
+      state.lastVideoW = dom.video.videoWidth;
+      state.lastVideoH = dom.video.videoHeight;
+      syncStageAspectToVideo(dom.video.videoWidth, dom.video.videoHeight);
+    } else {
+      syncCanvasSize();
+    }
     state.source = 'camera';
     state.paused = false;
     state.lastSampleTime = performance.now();
@@ -1912,6 +1963,9 @@ function stopTracking() {
     state.stream = null;
   }
   dom.video.srcObject = null;
+  state.lastVideoW = 0;
+  state.lastVideoH = 0;
+  if (dom.canvas.parentElement) dom.canvas.parentElement.style.aspectRatio = '';
   state.source = 'idle';
   state.paused = false;
   dom.stageCueBanner.classList.add('hidden');

@@ -576,8 +576,12 @@ function updateViewBadges() {
 // --- Feature Extraction ---
 function extractFrontFeatures(lm, worldLm) {
   const nose = lm[0];
+  const lEye = lm[2];
+  const rEye = lm[5];
   const lEar = lm[7];
   const rEar = lm[8];
+  const lMouth = lm[9];
+  const rMouth = lm[10];
   const lSh = lm[11];
   const rSh = lm[12];
   if (!nose || !lSh || !rSh) return null;
@@ -589,6 +593,21 @@ function extractFrontFeatures(lm, worldLm) {
   const noseElev = (shMidY - nose.y) / shoulderWidth;
   const earSpan = lEar && rEar ? Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y) : shoulderWidth * 0.41;
   const headToShoulderRatio = earSpan / shoulderWidth;
+
+  // 1) Eye-to-eye distance ratio (steadier than ears when hair covers ears or head turns)
+  const eyesVisible = lEye && rEye && (lEye.visibility ?? 0.6) > 0.35 && (rEye.visibility ?? 0.6) > 0.35;
+  const eyeSpan = eyesVisible ? Math.hypot(rEye.x - lEye.x, rEye.y - lEye.y) : earSpan * 0.48;
+  const eyeToShoulderRatio = eyeSpan / shoulderWidth;
+
+  // 2) Head pitch ratio (distinguishes glancing down at keyboard vs jutting head forward)
+  const eyeMidY = eyesVisible ? (lEye.y + rEye.y) / 2 : nose.y - 0.025;
+  const earMidY = lEar && rEar ? (lEar.y + rEar.y) / 2 : eyeMidY;
+  const mouthMidY = lMouth && rMouth ? (lMouth.y + rMouth.y) / 2 : nose.y + 0.035;
+  const faceHeight = Math.max(0.025, mouthMidY - eyeMidY);
+  const headPitchRatio = (eyeMidY - earMidY) / faceHeight; // positive = eyes dropped below ears (glancing down)
+
+  // 3) Neck space / shoulder shrug ratio (catches shoulders creeping up toward ears from stress)
+  const neckSpaceRatio = (shMidY - earMidY) / shoulderWidth;
 
   let forwardDepthCm = null;
   if (worldLm && worldLm[0] && worldLm[11] && worldLm[12]) {
@@ -606,6 +625,9 @@ function extractFrontFeatures(lm, worldLm) {
     noseElev,
     shoulderWidth,
     headToShoulderRatio,
+    eyeToShoulderRatio,
+    headPitchRatio,
+    neckSpaceRatio,
     forwardDepthCm,
     localDepthGap: state.depthReady ? state.latestDepthGap : null,
     shoulderTiltDeg,
@@ -654,7 +676,9 @@ function toFrontVec(f) {
   return [
     (f.forwardDepthCm ?? 14.0) / 10, // normalized decimeters
     f.headToShoulderRatio * 10, // ~4.1
+    (f.eyeToShoulderRatio ?? 0.2) * 18, // ~3.6 (high-stability front forward-head cue)
     -f.noseElev * 5, // negative so dropping head increases vector along forward-slouch axis
+    -(f.neckSpaceRatio ?? 0.76) * 4, // shoulder shrug / neck compression
     (f.localDepthGap ?? 0) * 12,
   ];
 }
@@ -687,6 +711,9 @@ function averageSamples(samples, view) {
       noseElev: avg('noseElev'),
       shoulderWidth: avg('shoulderWidth'),
       headToShoulderRatio: avg('headToShoulderRatio'),
+      eyeToShoulderRatio: avg('eyeToShoulderRatio'),
+      headPitchRatio: avg('headPitchRatio'),
+      neckSpaceRatio: avg('neckSpaceRatio'),
       forwardDepthCm: avg('forwardDepthCm'),
       localDepthGap: avg('localDepthGap'),
       shoulderTiltDeg: avg('shoulderTiltDeg'),
@@ -700,11 +727,13 @@ function averageSamples(samples, view) {
 }
 
 function uprightRank(view, feat) {
-  // Higher rank = taller, more stacked, less forward head
+  // Higher rank = taller, more stacked, less forward head, shoulders relaxed down
   if (view === 'front') {
     const depthTerm = feat.forwardDepthCm !== null ? -feat.forwardDepthCm * 0.12 : 0;
     const localDepthTerm = feat.localDepthGap !== null ? -feat.localDepthGap * 3.0 : 0;
-    return feat.noseElev * 2.2 - feat.headToShoulderRatio * 4.5 + depthTerm + localDepthTerm;
+    const eyeTerm = feat.eyeToShoulderRatio !== undefined ? -feat.eyeToShoulderRatio * 6.5 : 0;
+    const neckTerm = feat.neckSpaceRatio !== undefined ? feat.neckSpaceRatio * 1.4 : 0;
+    return feat.noseElev * 2.0 + neckTerm - feat.headToShoulderRatio * 3.0 + eyeTerm + depthTerm + localDepthTerm;
   }
   return -feat.signedForwardHeadDeg - feat.signedTorsoDeg * 0.4;
 }
@@ -835,6 +864,9 @@ function evaluatePosture(lm, worldLm, nowMs) {
       noseElev: 0.72,
       shoulderWidth: 0.34,
       headToShoulderRatio: 0.41,
+      eyeToShoulderRatio: 0.195,
+      headPitchRatio: -0.15,
+      neckSpaceRatio: 0.76,
       forwardDepthCm: 14.0,
       localDepthGap: null,
       shoulderTiltDeg: 2.0,
@@ -845,7 +877,15 @@ function evaluatePosture(lm, worldLm, nowMs) {
       0,
       (f.headToShoulderRatio - base.headToShoulderRatio) / Math.max(0.2, base.headToShoulderRatio)
     );
+    const eyeForwardExcess = Math.max(
+      0,
+      (f.eyeToShoulderRatio - (base.eyeToShoulderRatio ?? 0.195)) / Math.max(0.1, base.eyeToShoulderRatio ?? 0.195)
+    );
     const scaleCreep = Math.max(0, (f.shoulderWidth - base.shoulderWidth) / Math.max(0.1, base.shoulderWidth));
+
+    // Pitch filter: distinguish glancing down at keyboard vs. true forward-head poke
+    const pitchDelta = f.headPitchRatio - (base.headPitchRatio ?? -0.15);
+    const isGlancingDown = pitchDelta > 0.35 && eyeForwardExcess < 0.045;
 
     let forwardPenalty = 0;
     let forwardLabel = 'Stacked';
@@ -855,7 +895,6 @@ function evaluatePosture(lm, worldLm, nowMs) {
       const forwardExcessCm = f.forwardDepthCm - base.forwardDepthCm;
       if (forwardExcessCm > 0.8) {
         const eff = forwardExcessCm - 0.6;
-        // Steep linear + quadratic curve so forward head is graded strictly
         forwardPenalty = clamp((eff * 10.5 + eff * eff * 0.9) * sensMult, 0, 76);
         forwardLabel = `+${forwardExcessCm.toFixed(1)} cm forward`;
       } else if (forwardExcessCm < -1.5) {
@@ -863,17 +902,18 @@ function evaluatePosture(lm, worldLm, nowMs) {
         isReclined = true;
         forwardLabel = 'Reclined / Back';
       }
-      // Also reinforce with 2D head-to-shoulder growth
-      if (forwardRatioExcess > 0.025) {
-        forwardPenalty = clamp(forwardPenalty + (forwardRatioExcess - 0.02) * 140 * sensMult, 0, 78);
+      // Reinforce with high-stability eye-to-eye scale growth + ear-to-shoulder ratio
+      const combined2D = eyeForwardExcess * 0.65 + forwardRatioExcess * 0.35;
+      if (combined2D > 0.025) {
+        forwardPenalty = clamp(forwardPenalty + (combined2D - 0.02) * 155 * sensMult, 0, 78);
       }
     } else {
-      const combined = forwardRatioExcess * 0.85 + scaleCreep * 0.5;
+      const combined = eyeForwardExcess * 0.55 + forwardRatioExcess * 0.35 + scaleCreep * 0.4;
       if (combined > 0.028) {
         const eff = combined - 0.022;
         forwardPenalty = clamp((eff * 280 + eff * eff * 900) * sensMult, 0, 76);
         forwardLabel = `+${Math.round(combined * 100)}% forward`;
-      } else if (f.headToShoulderRatio < base.headToShoulderRatio * 0.95) {
+      } else if (f.eyeToShoulderRatio < (base.eyeToShoulderRatio ?? 0.195) * 0.95) {
         forwardPenalty = 0;
         isReclined = true;
         forwardLabel = 'Reclined / Back';
@@ -910,28 +950,38 @@ function evaluatePosture(lm, worldLm, nowMs) {
 
     const forwardScore = clamp(100 - forwardPenalty * 1.35, 5, 100);
 
-    // 2. Head Drop / Neck Flexion
+    // 2. Head Drop / Neck Flexion (dampened slightly when simply glancing down at keyboard)
     const elevDrop = Math.max(0, (base.noseElev - f.noseElev) / Math.max(0.2, base.noseElev));
-    const headDropPenalty = elevDrop > 0.04 ? clamp((elevDrop - 0.03) * 165 * sensMult, 0, 46) : 0;
+    const pitchFactor = isGlancingDown ? 0.45 : 1.0;
+    const headDropPenalty = elevDrop > 0.04 ? clamp((elevDrop - 0.03) * 165 * sensMult * pitchFactor, 0, 46) : 0;
     const headScore = clamp(100 - headDropPenalty * 1.9, 8, 100);
 
-    // 3. Shoulder Tilt
+    // 3. Shoulder Level & Shrug Tension (tilt + shoulders creeping up toward ears)
     const tiltDelta = Math.max(0, f.shoulderTiltDeg - Math.max(3, base.shoulderTiltDeg));
-    const tiltPenalty = clamp(tiltDelta * 2.8 * sensMult, 0, 22);
-    const tiltScore = clamp(100 - tiltPenalty * 3.4, 15, 100);
+    const tiltPenalty = clamp(tiltDelta * 2.6 * sensMult, 0, 18);
+    const baseNeck = base.neckSpaceRatio ?? 0.76;
+    const shrugDrop = Math.max(0, (baseNeck - f.neckSpaceRatio) / Math.max(0.2, baseNeck));
+    const shrugPenalty = shrugDrop > 0.07 ? clamp((shrugDrop - 0.05) * 130 * sensMult, 0, 26) : 0;
+    const shoulderTotalPenalty = clamp(tiltPenalty + shrugPenalty, 0, 32);
+    const shoulderScore = clamp(100 - shoulderTotalPenalty * 2.8, 12, 100);
 
-    const score = clamp(100 - (forwardPenalty + headDropPenalty + tiltPenalty), 4, 100);
+    const score = clamp(100 - (forwardPenalty + headDropPenalty + shoulderTotalPenalty), 4, 100);
 
     let issue = 'Aligned';
     let cue = isReclined
       ? 'Relaxed & back — no forward-head strain detected.'
+      : isGlancingDown
+      ? 'Glancing down — neck still stacked over shoulders.'
       : 'Posture aligned — head stacked over shoulders, airway open.';
 
     if (score < 80) {
-      if (forwardPenalty >= headDropPenalty && forwardPenalty >= tiltPenalty) {
+      if (forwardPenalty >= headDropPenalty && forwardPenalty >= shoulderTotalPenalty) {
         issue = 'Head too far forward';
         cue = 'Gently glide your chin and head back over your shoulders.';
-      } else if (headDropPenalty >= tiltPenalty) {
+      } else if (shrugPenalty >= headDropPenalty && shrugPenalty >= tiltPenalty) {
+        issue = 'Shrugged / tense shoulders';
+        cue = 'Relax and drop your shoulders away from your ears for deeper breaths.';
+      } else if (headDropPenalty >= shoulderTotalPenalty) {
         issue = 'Head drop / neck slouch';
         cue = 'Lift your chin slightly and lengthen the back of your neck.';
       } else {
@@ -950,12 +1000,19 @@ function evaluatePosture(lm, worldLm, nowMs) {
         {
           name: 'Head Elevation',
           pct: headScore,
-          label: elevDrop < 0.05 ? 'Upright' : `-${Math.round(elevDrop * 100)}% drop`,
+          label: isGlancingDown
+            ? 'Glancing down'
+            : elevDrop < 0.05
+            ? 'Upright'
+            : `-${Math.round(elevDrop * 100)}% drop`,
         },
         {
-          name: 'Shoulder Level',
-          pct: tiltScore,
-          label: `${f.shoulderTiltDeg.toFixed(1)}° tilt`,
+          name: 'Shoulders & Tension',
+          pct: shoulderScore,
+          label:
+            shrugPenalty >= 10
+              ? 'Shrugged / tight'
+              : `${f.shoulderTiltDeg.toFixed(1)}° tilt`,
         },
       ],
     };
@@ -1080,13 +1137,18 @@ function generateDemoFrame(tSec) {
 
     const shW = 0.34 + posFwd * 0.04 - backAmt * 0.02;
     const earHalf = 0.07 * (1 + posFwd * 0.24 - backAmt * 0.08);
-    const shY = 0.58 + breath;
+    const eyeHalf = earHalf * 0.48;
+    const shY = 0.58 - posFwd * 0.015 + breath;
     const tilt = posFwd * 0.016;
     const headDrop = posFwd * 0.065 - backAmt * 0.01;
 
     lm[0] = { x: 0.5, y: 0.33 + headDrop + breath, z: -0.14 - posFwd * 0.09, visibility: 0.98 };
+    lm[2] = { x: 0.5 - eyeHalf, y: 0.31 + headDrop + breath, z: -0.13 - posFwd * 0.09, visibility: 0.98 };
+    lm[5] = { x: 0.5 + eyeHalf, y: 0.31 + headDrop + breath, z: -0.13 - posFwd * 0.09, visibility: 0.98 };
     lm[7] = { x: 0.5 - earHalf, y: 0.32 + headDrop, z: -0.04, visibility: 0.96 };
     lm[8] = { x: 0.5 + earHalf, y: 0.32 + headDrop, z: -0.04, visibility: 0.96 };
+    lm[9] = { x: 0.5 - eyeHalf * 0.65, y: 0.365 + headDrop + breath, z: -0.12, visibility: 0.95 };
+    lm[10] = { x: 0.5 + eyeHalf * 0.65, y: 0.365 + headDrop + breath, z: -0.12, visibility: 0.95 };
     lm[11] = { x: 0.5 - shW / 2, y: shY - tilt, z: 0, visibility: 0.98 };
     lm[12] = { x: 0.5 + shW / 2, y: shY + tilt, z: 0, visibility: 0.98 };
     lm[23] = { x: 0.39, y: 0.88, z: 0, visibility: 0.65 };
@@ -1248,6 +1310,8 @@ function renderStage(lm, evalResult) {
     });
   } else {
     const nose = toPx(lm[0]);
+    const lEye = lm[2] ? toPx(lm[2]) : null;
+    const rEye = lm[5] ? toPx(lm[5]) : null;
     const lEar = toPx(lm[7]);
     const rEar = toPx(lm[8]);
     const lSh = toPx(lm[11]);
@@ -1276,6 +1340,23 @@ function renderStage(lm, evalResult) {
     ctx.lineTo(nose.x, nose.y);
     ctx.lineTo(rEar.x, rEar.y);
     ctx.stroke();
+
+    if (lEye && rEye) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lEye.x, lEye.y);
+      ctx.lineTo(rEye.x, rEye.y);
+      ctx.stroke();
+      [lEye, rEye].forEach((pt) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
 
     if (state.source === 'demo' || state.skeletonOnly) {
       ctx.strokeStyle = evalResult?.isForwardHead

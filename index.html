@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aligned — On-Device Posture &amp; Breathing Monitor</title>
+    <meta
+      name="description"
+      content="Zero-cost, 100% on-device posture and breathing monitor for laptop webcam and side-profile phone tracking."
+    />
+    <link
+      href="https://api.fontshare.com/v2/css?f[]=general-sans@500,600,700&f[]=satoshi@400,500,700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./base.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to posture monitor</a>
+
+    <div class="app-shell">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="brand-group">
+            <h1 class="brand-title">
+              <span class="brand-dot" aria-hidden="true"></span>
+              Aligned
+            </h1>
+            <span class="privacy-pill" title="Video frames are processed locally in WebAssembly and never uploaded.">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="11" rx="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              100% On-Device
+            </span>
+          </div>
+
+          <div class="topbar-controls">
+            <div class="mode-switch" role="group" aria-label="Camera angle mode">
+              <button
+                type="button"
+                class="mode-btn"
+                id="mode-front-btn"
+                data-mode="front"
+                aria-pressed="true"
+                data-testid="button-mode-front"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <path d="M8 21h8M12 17v4" />
+                </svg>
+                Front Webcam
+              </button>
+              <button
+                type="button"
+                class="mode-btn"
+                id="mode-side-btn"
+                data-mode="side"
+                aria-pressed="false"
+                data-testid="button-mode-side"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="6" y="2" width="12" height="20" rx="2" />
+                  <path d="M12 18h.01" />
+                </svg>
+                Side Phone
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="icon-btn"
+              id="theme-toggle-btn"
+              aria-label="Switch to dark mode"
+              data-testid="button-theme-toggle"
+            >
+              <svg id="theme-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Workspace -->
+      <main id="main-content" class="main-content">
+        <!-- KPI Summary Strip -->
+        <section class="kpi-grid" aria-label="Session posture metrics">
+          <div class="kpi-card">
+            <div class="kpi-label">
+              <span>Session Score</span>
+              <span class="status-badge idle" id="kpi-state-badge" data-testid="status-posture-state">Idle</span>
+            </div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-avg-score" data-testid="text-avg-score">--</span>
+              <span class="kpi-sub" id="kpi-score-sub">Start to track</span>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Aligned Time</span></div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-aligned-pct" data-testid="text-aligned-pct">--</span>
+              <span class="kpi-sub" id="kpi-aligned-time">0m 00s active</span>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Slouch Alerts</span></div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-alert-count" data-testid="text-alert-count">0</span>
+              <span class="kpi-sub" id="kpi-recovery-sub">No episodes yet</span>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Breathing Space</span></div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-breathing-status" data-testid="text-breathing-status">--</span>
+              <span class="kpi-sub" id="kpi-breathing-sub">Airway &amp; diaphragm</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Primary Monitor + Live Score / Alerts -->
+        <section class="workspace-grid" aria-label="Live posture monitor and controls">
+          <!-- Left: Camera & Skeleton Stage -->
+          <div class="card monitor-card" id="monitor-card">
+            <div class="card-header">
+              <h2 class="card-title">
+                <span id="stage-mode-title">Front Webcam Monitor</span>
+              </h2>
+              <div class="btn-group">
+                <button
+                  type="button"
+                  class="pill-btn"
+                  id="privacy-blur-btn"
+                  aria-pressed="false"
+                  data-testid="button-skeleton-only"
+                >
+                  Skeleton Only
+                </button>
+                <button
+                  type="button"
+                  class="pill-btn"
+                  id="reset-session-btn"
+                  data-testid="button-reset-session"
+                >
+                  Reset Session
+                </button>
+              </div>
+            </div>
+
+            <div class="card-body">
+              <div class="stage-wrap">
+                <video id="camera-video" class="stage-video" playsinline muted autoplay></video>
+                <canvas id="stage-canvas" class="stage-canvas"></canvas>
+
+                <!-- Active HUD -->
+                <div class="stage-hud-top">
+                  <span class="hud-chip" id="hud-source-chip">
+                    <span class="hud-dot idle" id="hud-dot"></span>
+                    <span id="hud-status-text">Standby</span>
+                  </span>
+                  <span class="hud-chip" id="hud-calib-chip">Not calibrated</span>
+                </div>
+
+                <!-- Corrective Cue Banner -->
+                <div class="stage-cue-banner hidden" id="stage-cue-banner" role="status" aria-live="polite">
+                  <span id="stage-cue-text">Posture aligned — shoulders stacked, airway open.</span>
+                  <span id="stage-cue-timer"></span>
+                </div>
+
+                <!-- Calibration Overlay -->
+                <div class="calib-overlay hidden" id="calib-overlay">
+                  <strong style="font-size: var(--text-lg);">Sit tall &amp; hold steady</strong>
+                  <p style="font-size: var(--text-sm); color: #c4cfca;">
+                    Locking your personal upright baseline...
+                  </p>
+                  <div class="calib-bar-track">
+                    <div class="calib-bar-fill" id="calib-bar-fill"></div>
+                  </div>
+                </div>
+
+                <!-- Empty / Start State -->
+                <div class="stage-empty" id="stage-empty">
+                  <h3 class="stage-empty-title" id="empty-title">Ready for local posture tracking</h3>
+                  <p class="stage-empty-desc" id="empty-desc">
+                    Position your laptop camera at eye level, or switch to Side Phone mode and prop your phone beside your desk. Video never leaves your browser.
+                  </p>
+                  <div class="stage-empty-actions">
+                    <button
+                      type="button"
+                      class="btn btn-primary"
+                      id="start-camera-btn"
+                      data-testid="button-start-camera"
+                    >
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M23 7l-7 5 7 5V7z" />
+                        <rect x="1" y="5" width="15" height="14" rx="2" />
+                      </svg>
+                      Start Camera
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary"
+                      id="start-demo-btn"
+                      data-testid="button-start-demo"
+                    >
+                      Try Live Demo
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Stage Controls -->
+              <div class="stage-toolbar">
+                <div class="btn-group">
+                  <button
+                    type="button"
+                    class="btn btn-primary"
+                    id="calibrate-btn"
+                    disabled
+                    data-testid="button-calibrate"
+                  >
+                    Calibrate Good Posture
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    id="pause-btn"
+                    disabled
+                    data-testid="button-pause"
+                  >
+                    Pause
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger"
+                    id="stop-btn"
+                    disabled
+                    data-testid="button-stop"
+                  >
+                    Stop
+                  </button>
+                </div>
+
+                <span class="kpi-sub" id="fps-readout" data-testid="text-engine-status">
+                  Engine: MediaPipe Pose (Local WASM)
+                </span>
+              </div>
+
+              <!-- Demo Preset Strip (visible during Demo Mode) -->
+              <div class="demo-strip hidden" id="demo-strip" data-testid="panel-demo-controls">
+                <span class="demo-label">Demo Simulation</span>
+                <div class="demo-pills" role="group" aria-label="Simulated posture state">
+                  <button type="button" class="pill-btn" data-demo="workday" aria-pressed="true" data-testid="button-demo-workday">
+                    Auto Workday
+                  </button>
+                  <button type="button" class="pill-btn" data-demo="upright" aria-pressed="false" data-testid="button-demo-upright">
+                    Upright
+                  </button>
+                  <button type="button" class="pill-btn" data-demo="drift" aria-pressed="false" data-testid="button-demo-drift">
+                    Mild Drift
+                  </button>
+                  <button type="button" class="pill-btn" data-demo="slouch" aria-pressed="false" data-testid="button-demo-slouch">
+                    Slouch / Tech Neck
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Live Score + Biomechanical Signals + Alert Settings -->
+          <div class="side-stack">
+            <!-- Live Posture Score & Signals -->
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">Live Posture Score</h2>
+                <span class="kpi-sub" id="view-method-tag">Front geometry</span>
+              </div>
+              <div class="card-body">
+                <div class="score-panel">
+                  <div class="ring-wrap" aria-label="Live posture score gauge">
+                    <svg class="ring-svg" viewBox="0 0 120 120">
+                      <circle class="ring-track" cx="60" cy="60" r="50" />
+                      <circle
+                        class="ring-progress"
+                        id="score-ring-arc"
+                        cx="60"
+                        cy="60"
+                        r="50"
+                        stroke-dasharray="314.16"
+                        stroke-dashoffset="314.16"
+                      />
+                    </svg>
+                    <div class="ring-center">
+                      <span class="ring-number" id="live-score-num" data-testid="text-live-score">--</span>
+                      <span class="ring-caption">/ 100</span>
+                    </div>
+                  </div>
+                  <div class="score-meta">
+                    <div class="score-headline" id="live-score-headline">Waiting for feed</div>
+                    <p class="score-tip" id="live-score-tip">
+                      Start your camera or run the live demo, then click Calibrate while sitting upright.
+                    </p>
+                  </div>
+                </div>
+
+                <!-- Mode-Specific Signals -->
+                <div class="signals-list" id="signals-list" aria-label="Biomechanical posture signals">
+                  <div class="signal-row">
+                    <div class="signal-head">
+                      <span class="signal-name" id="sig1-name">Head Elevation</span>
+                      <span class="signal-val" id="sig1-val">--</span>
+                    </div>
+                    <div class="signal-bar-bg">
+                      <div class="signal-bar-fill" id="sig1-bar"></div>
+                    </div>
+                  </div>
+
+                  <div class="signal-row">
+                    <div class="signal-head">
+                      <span class="signal-name" id="sig2-name">Screen Distance</span>
+                      <span class="signal-val" id="sig2-val">--</span>
+                    </div>
+                    <div class="signal-bar-bg">
+                      <div class="signal-bar-fill" id="sig2-bar"></div>
+                    </div>
+                  </div>
+
+                  <div class="signal-row">
+                    <div class="signal-head">
+                      <span class="signal-name" id="sig3-name">Shoulder Level</span>
+                      <span class="signal-val" id="sig3-val">--</span>
+                    </div>
+                    <div class="signal-bar-bg">
+                      <div class="signal-bar-fill" id="sig3-bar"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Alert Controls -->
+            <div class="card">
+              <div class="card-header">
+                <h2 class="card-title">On-Device Alerts</h2>
+                <button
+                  type="button"
+                  class="pill-btn"
+                  id="test-alert-btn"
+                  data-testid="button-test-alert"
+                >
+                  Test Alert
+                </button>
+              </div>
+              <div class="card-body">
+                <div class="settings-grid">
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <span class="setting-title">Gentle Chime</span>
+                      <span class="setting-desc">Soft two-tone audio cue via Web Audio</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="toggle-audio" checked data-testid="toggle-audio" />
+                      <span class="switch-slider"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <span class="setting-title">Browser Notification</span>
+                      <span class="setting-desc">OS banner while working in other tabs</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="toggle-notif" data-testid="toggle-notif" />
+                      <span class="switch-slider"></span>
+                    </label>
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <span class="setting-title">Phone Vibration</span>
+                      <span class="setting-desc">Haptic buzz on supported mobile browsers</span>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="toggle-vibrate" checked data-testid="toggle-vibrate" />
+                      <span class="switch-slider"></span>
+                    </label>
+                  </div>
+
+                  <div class="range-row">
+                    <div class="signal-head">
+                      <span class="signal-name">Slouch Grace Period</span>
+                      <span class="signal-val" id="grace-val">6s</span>
+                    </div>
+                    <input
+                      type="range"
+                      class="range-input"
+                      id="grace-slider"
+                      min="2"
+                      max="25"
+                      step="1"
+                      value="6"
+                      aria-label="Slouch grace period in seconds"
+                      data-testid="slider-grace"
+                    />
+                  </div>
+
+                  <div class="range-row">
+                    <div class="signal-head">
+                      <span class="signal-name">Sensitivity</span>
+                      <span class="signal-val" id="sensitivity-val">Balanced</span>
+                    </div>
+                    <input
+                      type="range"
+                      class="range-input"
+                      id="sensitivity-slider"
+                      min="1"
+                      max="3"
+                      step="1"
+                      value="2"
+                      aria-label="Posture detection sensitivity"
+                      data-testid="slider-sensitivity"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bottom Analytics: Timeline Chart + Slouch Episode Log -->
+        <section class="analytics-grid" aria-label="Posture trends and episode log">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Posture Score Timeline</h2>
+              <span class="kpi-sub">Rolling session trend (0–100)</span>
+            </div>
+            <div class="card-body">
+              <div class="chart-wrap">
+                <canvas id="timeline-chart" aria-label="Posture score over time chart"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Slouch Episodes</h2>
+              <button
+                type="button"
+                class="pill-btn"
+                id="export-csv-btn"
+                data-testid="button-export-csv"
+              >
+                Export CSV
+              </button>
+            </div>
+            <div class="card-body" style="padding: 0;">
+              <div class="log-table-wrap">
+                <table class="log-table" aria-label="Detected slouch episodes">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Primary Cue</th>
+                      <th>Low</th>
+                      <th>Duration</th>
+                    </tr>
+                  </thead>
+                  <tbody id="episode-log-body">
+                    <tr>
+                      <td colspan="4" class="empty-log">
+                        No slouch episodes logged yet. Start tracking to record session history.
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="app-footer">
+        <span>All pose inference runs locally in your browser via MediaPipe WebAssembly. No video or telemetry is transmitted.</span>
+        <span>MVP v1 — Front Webcam &amp; Side Phone Modes</span>
+      </footer>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

@@ -1996,5 +1996,8 @@ window.addEventListener('resize', () => {
 window.addEventListener('DOMContentLoaded', () => {
   initChart();
   updateViewBadges();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
   window.appReady = true;
 });

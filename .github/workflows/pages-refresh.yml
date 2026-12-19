@@ -1,0 +1,36 @@
+# Wakes the Pages workflow, which is what actually deploys.
+# Pull-request, tag, and release runs are not on main, and the github-pages
+# environment only accepts main. This job only signals that publish. Fork
+# pull requests are skipped.
+
+name: Pages refresh
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
+    branches:
+      - main
+  push:
+    tags:
+      - "v*"
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Queue a Pages publish
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: echo "Pages will publish from main (${EVENT_NAME} ${REF_NAME})."

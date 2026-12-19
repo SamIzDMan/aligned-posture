@@ -72,8 +72,8 @@ const state = {
   lastVideoTime: -1,
   lastSampleTime: 0,
 
-  // Optional local Depth Anything V2 Web Worker (off by default — ~25–50 MB)
-  depthEnabled: false,
+  // Optional local Depth Anything V2 Web Worker (on by default — ~25–50 MB)
+  depthEnabled: true,
   cameraFacing: 'user', // 'user' | 'environment'
   depthWorker: null,
   depthReady: false,

@@ -67,7 +67,8 @@ Users never have to click a Calibrate button:
 - `base.css` & `style.css` — Design tokens, light/dark themes, and responsive layout
 - `app.js` — MediaPipe Pose integration, angle classifier, biomechanical scoring, periodic auto-assessment, passive decision model, alerts, and scannable timeline
 - `depth-worker.js` — Background Web Worker running `onnx-community/depth-anything-v2-small` on WebGPU/WASM
-- `manifest.json`, `sw.js`, `icon.svg`, `icon-192.png`, `icon-512.png` — Installable PWA support
+- `manifest.json`, `sw.js`, `icon.svg`, `icon-192.png`, `icon-512.png` — Installable PWA support. Each path (`/`, `/dev/`, `/pr-<n>/`) registers its own service worker and cache.
+- `.github/workflows/pages.yml` — Publishes production, dev, and pull-request previews
 
 ## Running Locally
 
@@ -75,3 +76,26 @@ Serve the folder over any local static HTTP server (required for ES modules & ca
 ```bash
 npx serve .
 ```
+
+## Previews and releases
+
+GitHub Pages replaces the whole site on every deploy, so each run publishes all three stages together:
+
+| Stage | URL | Source |
+| --- | --- | --- |
+| Production | https://samizdman.github.io/aligned-posture/ | Latest `v*` tag. Until the first tag exists, this is `main`. |
+| Dev | https://samizdman.github.io/aligned-posture/dev/ | `main` |
+| Pull request | https://samizdman.github.io/aligned-posture/pr-1/ | That open pull request from this repository |
+
+Closing a pull request drops its `/pr-<number>/` path on the next deploy. Only pull requests opened in this repository are published. Asset, worker, and manifest URLs are relative, and each path keeps its own service-worker cache.
+
+**One-time setup:** Settings → Pages → Build and deployment → Source: **GitHub Actions**. If a Pages run already failed before that switch, re-run **Pages** from the Actions tab.
+
+**Flow**
+
+1. Open a pull request. The workflow comments with `https://samizdman.github.io/aligned-posture/pr-<number>/`.
+2. Merge into `main`. That updates [dev](https://samizdman.github.io/aligned-posture/dev/). Production stays on the current release.
+3. Promote production by pushing a version tag (`git tag v1.0.0 && git push origin v1.0.0`) or by publishing a GitHub Release for that tag.
+4. Roll back from the Actions tab: run **Pages** on `main` and set `prod_ref` to an older tag, such as `v1.0.0`. Leave `prod_ref` empty to publish the latest `v*` tag. The next push, pull request, or release publishes the latest tag again.
+
+Pull requests, tag pushes, and releases start **Pages refresh**, which deploys from `main`. That matches the Pages environment, which accepts deploys from `main`. A push to `main`, or a manual **Pages** run on `main`, publishes directly.

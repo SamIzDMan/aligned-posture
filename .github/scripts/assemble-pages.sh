@@ -236,7 +236,8 @@ apply_isolated_sw() {
   [[ "$ISOLATE" == "1" && -f "$dest/sw.js" ]] || return 0
   if grep -q 'k !== CACHE_NAME).map' "$dest/sw.js"; then
     cp "$SAFE_SW" "$dest/sw.js"
-    echo "Replaced unsafe service worker in ${dest#"$OUT_DIR"}"
+    local rel=${dest#"$OUT_DIR"}
+    echo "Replaced unsafe service worker in ${rel:-/}"
   fi
 }
 

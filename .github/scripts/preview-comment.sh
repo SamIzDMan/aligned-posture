@@ -52,7 +52,7 @@ upsert() {
   local body id current
   body=$(body_for "$num" "$state" "$merged" "$sha")
   if [[ "$DRY_RUN" == "1" ]]; then
-    printf '--- #%s ---\n%s\n' "$num" "$body"
+    printf '%s\n' "--- #${num} ---" "$body"
     return 0
   fi
   id=$(gh api --paginate "/repos/${REPO}/issues/${num}/comments" \

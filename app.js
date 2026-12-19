@@ -2551,7 +2551,8 @@ window.addEventListener('DOMContentLoaded', () => {
     initDepthWorker();
   }
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    // Scope follows this directory, so /, /dev/, and /pr-<n>/ each get their own worker.
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
   }
   window.appReady = true;
 });

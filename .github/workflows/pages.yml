@@ -1,0 +1,142 @@
+# Publishes one GitHub Pages site:
+#   /            latest v* tag, or main when no version tag exists yet
+#   /dev/        main
+#   /pr-<n>/     every open pull request from this repository
+#
+# actions/deploy-pages replaces the whole site, so every run rebuilds all three.
+# The github-pages environment only allows the main branch, so pull requests,
+# tags, and releases wake this workflow via "Pages refresh". The deploy itself
+# always runs on main. Fork pull requests are ignored.
+
+name: Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      prod_ref:
+        description: "Tag or commit to publish at / . Empty uses the latest v* tag, or main if none exist."
+        required: false
+        type: string
+        default: ""
+  workflow_run:
+    workflows:
+      - Pages refresh
+    types:
+      - completed
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  reject_other_branch:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main
+        run: |
+          echo "Run Pages from the main branch. This manual run was started from ${GITHUB_REF}." >&2
+          exit 1
+
+  deploy:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+          (github.event.workflow_run.event != 'pull_request' ||
+            github.event.workflow_run.pull_requests[0].number)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      pull-requests: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      trigger_pr: ${{ steps.meta.outputs.trigger_pr }}
+      comment_open: ${{ steps.meta.outputs.comment_open }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Assemble site
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PROD_REF_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.prod_ref || '' }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          UPSTREAM_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash .github/scripts/assemble-pages.sh
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+          include-hidden-files: true
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Note which comments to update
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
+          TRIGGER_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          trigger=""
+          comment_open="0"
+          if [[ "$EVENT_NAME" == "workflow_run" && "$UPSTREAM_EVENT" == "pull_request" && "$TRIGGER_PR" =~ ^[0-9]+$ ]]; then
+            trigger=$TRIGGER_PR
+          fi
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            comment_open="1"
+          fi
+          echo "trigger_pr=$trigger" >> "$GITHUB_OUTPUT"
+          echo "comment_open=$comment_open" >> "$GITHUB_OUTPUT"
+
+  comment:
+    needs: deploy
+    if: >-
+      needs.deploy.result == 'success' &&
+      (needs.deploy.outputs.trigger_pr != '' || needs.deploy.outputs.comment_open == '1')
+    runs-on: ubuntu-latest
+    # issues: write updates the sticky comment (the issues comments API).
+    # pull-requests: write is limited to this job.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Update preview comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TRIGGER_PR: ${{ needs.deploy.outputs.trigger_pr }}
+          COMMENT_OPEN: ${{ needs.deploy.outputs.comment_open }}
+        run: bash .github/scripts/preview-comment.sh

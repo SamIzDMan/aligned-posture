@@ -2,7 +2,7 @@
 
 **[Launch Aligned (Live HTTPS Web App)](https://samizdman.github.io/aligned-posture/)**
 
-**Aligned** is a zero-cost, privacy-first Progressive Web App (PWA) that monitors your posture and breathing alignment while you work using your laptop webcam or a phone propped to the side. It gives gentle real-time feedback when your head drifts forward or your shoulders round, and tracks a scannable, saveable posture score across your entire workday.
+**Aligned** is a zero-cost, privacy-first Progressive Web App (PWA) that monitors your posture while you work using your laptop webcam or a phone propped to the side. It gives gentle real-time feedback when your head drifts forward or your shoulders round, and tracks a scannable, saveable posture score across your entire workday. Chest and neck openness is an estimate from those posture cues, not a breathing measurement.
 
 ---
 
@@ -12,7 +12,7 @@
 - **Zero video or telemetry transmitted**: Camera frames stay strictly inside your browser's local memory. Only static code files and open-source model weights are fetched from public CDNs on initial load.
 - **Where each component executes**:
   - **Main Browser Thread**: Webcam capture (`getUserMedia`), MediaPipe 3D pose inference (WebAssembly / WebGL GPU), biomechanical scoring, automatic periodic assessment, passive decision classifier, canvas skeleton rendering, Web Audio chime, Notifications, Vibration, and Chart.js timeline.
-  - **Background Web Worker (`depth-worker.js`)**: Optional Depth Anything V2 monocular depth inference runs completely off the main thread on **WebGPU (`fp16`)** (with automatic fallback to **WebAssembly `q8`**) every ~1.4 seconds so the video feed stays smooth.
+  - **Background Web Worker (`depth-worker.js`)**: Optional Depth Anything V2 monocular depth inference. **Off by default** so the first load does not download the model. When you turn it on, it runs off the main thread on **WebGPU (`fp16`)** (with automatic fallback to **WebAssembly `q8`**).
 
 ---
 
@@ -21,7 +21,7 @@
 | Component | Model / Library | Source | License | Role |
 | :--- | :--- | :--- | :--- | :--- |
 | **3D Body & Face Pose Vision** | **MediaPipe Pose Landmarker Lite (`float16`)** | Google MediaPipe (`@mediapipe/tasks-vision@0.10.18` via jsDelivr + `pose_landmarker_lite.task` via Google Cloud Storage) | Apache-2.0 | Real-time 33-point 2D image + 3D world-space (`x, y, z` in meters) body, head, and upper-arm landmark tracking. |
-| **Front-Camera Monocular Depth** | **Depth Anything V2 Small** (`onnx-community/depth-anything-v2-small`) | Hugging Face / ONNX Community via `@huggingface/transformers@3.5.1` | Apache-2.0 | Generates a per-pixel inverse depth map (~25–50 MB cached locally in browser) to directly measure how much closer your face is relative to your shoulders from a front laptop camera. |
+| **Front-Camera Monocular Depth** | **Depth Anything V2 Small** (`onnx-community/depth-anything-v2-small`) | Hugging Face / ONNX Community via `@huggingface/transformers@3.5.1` | Apache-2.0 | Optional. Off by default. When enabled, generates a per-pixel inverse depth map (~25–50 MB cached locally) so front-camera face-vs-shoulder depth can reinforce the pose score. It cannot cancel a pose penalty. |
 | **Personalized Decision Classifier** | **Local Vector-Projection Classifier** (custom, in `app.js`) | Built-in JavaScript (no external download) | MIT / Open | Passively learns the boundary between *your* upright posture and *your* forward-head drift across all combined signals (3D depth, eye scale, head height, neck space, and local pixel depth). |
 | **Timeline Visualization** | **Chart.js (`4.4.8`)** | jsDelivr CDN | MIT | Renders the interactive, scannable posture timeline across `1m`, `5m`, `15m`, `1h`, and `All` timeframes. |
 
@@ -30,30 +30,34 @@
 ## How Tracking Works (Functional & Technical)
 
 ### 1. Automatic Camera-Angle Detection (Front vs. Side)
-You never need to tell Aligned whether you are using a front laptop webcam or a phone propped to your side. Every frame, `classifyCameraView()` combines three cues with temporal hysteresis (12 consecutive frames to prevent flicker):
-- **Shoulder-width-to-neck-height ratio** (wide in front view, narrow in side profile)
+You never need to tell Aligned whether you are using a front laptop webcam or a phone propped to your side. Every frame, `classifyCameraView()` combines three cues with temporal hysteresis (28 consecutive frames to prevent flicker):
+- **Shoulder-width-to-neck-height ratio** in isotropic image space (wide in front view, narrow in side profile)
 - **3D shoulder yaw angle** from MediaPipe `worldLandmarks` (`atan2(|Δz|, |Δx|)`)
 - **Ear visibility asymmetry & nose horizontal offset**
 
-If you move your laptop or phone mid-session, Aligned detects the new angle and adapts automatically.
+Image x is scaled by `videoWidth / videoHeight` before angles and that width-to-neck ratio are computed, so 16:9 and 9:16 report the same degrees for the same pose. Degree thresholds are rescaled from the 16:9 normalized-coordinate values they were tuned on (horizontal angles × 9/16, vertical angles × 16/9).
+
+A **Rear camera** control switches `facingMode` between `user` and `environment`. Canvas mirroring and the landmark x-flip apply only to the front camera.
+
+If you move your laptop or phone mid-session, Aligned detects the new angle and adapts automatically. A large aspect change (portrait ↔ landscape) re-seeds the baseline.
 
 ### 2. Tracked Landmarks & Biomechanical Signals
 Aligned uses MediaPipe's 33-landmark pose output (no extra face-mesh download required):
 
 - **Front View (Laptop Webcam)** — tracks **Nose (`0`)**, **Eyes (`2, 5`)**, **Ears (`7, 8`)**, **Mouth (`9, 10`)**, **Shoulders (`11, 12`)**, and **Elbows (`13, 14`)**:
-  - **Directional Forward Head**: Fuses 3D nose-to-shoulder `z`-depth (`worldLandmarks`), **eye-to-eye distance relative to shoulder width** (more stable than ears when hair covers ears or you turn slightly), ear-to-shoulder ratio, and **Depth Anything V2** face-vs.-shoulder pixel depth gap. Grading is strictly directional: leaning back gets **zero penalty**, while moving your head forward triggers a steep nonlinear penalty.
+  - **Directional Forward Head**: Fuses 3D nose-to-shoulder `z`-depth (`worldLandmarks`), **eye-to-eye distance relative to shoulder width** (more stable than ears when hair covers ears or you turn slightly), and ear-to-shoulder ratio. Grading is directional: a pose that is leaning back gets **zero forward-head penalty**, while moving your head forward triggers a steep nonlinear penalty. Optional Depth Anything V2 can add to that penalty when enabled; it cannot erase it.
   - **Head-Pitch Filtering**: Compares eye height vs. ear and mouth height (`headPitchRatio`) to distinguish *glancing down at your keyboard* from *jutting your chin and neck forward*, reducing false alerts.
-  - **Shoulders, Upper Arms & Chest Rounding**: Tracks shoulder tilt, **stress shrugging** (shoulders creeping up toward ears, shrinking `neckSpaceRatio`), and **rounded / caved-in shoulders** (inward elbow pinch and 3D shoulder-to-elbow forward roll) that compress the ribcage and restrict diaphragm breathing.
+  - **Shoulders, Upper Arms & Chest Rounding**: Tracks **signed** shoulder tilt against the signed baseline (static camera roll cancels), head tilt relative to the shoulder line, **stress shrugging** (shoulders creeping up toward ears, shrinking `neckSpaceRatio`), and **rounded / caved-in shoulders** (inward elbow pinch and 3D shoulder-to-elbow forward roll).
 - **Side View (Phone on Desk)** — tracks **Ear (`7/8`)**, **Shoulder (`11/12`)**, and **Hip (`23/24`)**:
-  - **Signed Forward-Head Angle (CVA proxy)**: Measures signed horizontal ear-over-shoulder angle relative to facing direction — forward head drops the score strictly, while resting your head back gets zero penalty.
-  - **Thoracic Stack & Airway Space**: Measures forward upper-back rounding (`shoulder → hip`) and estimates ribcage / diaphragm opening.
+  - **Signed Forward-Head Angle (CVA proxy)**: Measures the signed ear-over-shoulder angle from vertical, in true degrees, relative to facing direction — forward head drops the score strictly, while resting your head back gets zero penalty. Labels show the live angle and the baseline.
+  - **Thoracic Stack & Chest/Neck Openness (est.)**: Measures forward upper-back rounding (`shoulder → hip`). The third signal estimates chest and neck openness from that stack. It is not a diaphragm or airflow measurement.
 
 ### 3. Zero-Click Automatic Assessment & Passive Decision Model
-Users never have to click a Calibrate button:
-- **Automatic Startup Lock (~1.5s)**: As soon as tracking begins with level shoulders, Aligned averages the first ~24 steady frames to set your initial personal baseline.
-- **Periodic Re-Assessment (Every 30s)**: Keeps a rolling 45-second window of pose samples. Every 30 seconds, it ranks the window by uprightness and blends the **top 20% tallest, most-stacked frames** into your baseline (`alpha = 0.28`). Even if you slouch most of the time, it anchors to your upright moments rather than learning a slouch.
-- **Passive Decision Classifier Training**: During each periodic assessment, if sufficient natural spread exists between your top 20% (upright) and bottom 20% (forward-drifted) frames, Aligned automatically updates a lightweight linear projection vector (`scorePersonalizedModel`) tailored to your camera angle and body proportions.
-- **Instant Reposition Adaptation**: If you scoot your chair, shift your desk, or tilt your laptop screen (`posMove > 0.11` or `scaleMove > 0.16`) and settle for ~1.5 seconds, Aligned updates your baseline automatically.
+Tracking starts with no required taps. Two optional controls sit on the monitor: **Recalibrate** (one shot, from the most upright frames) and **Lock baseline** (stops ongoing adaptation). The same lock is the Auto-recalibration switch in Settings.
+- **Automatic Startup Lock (~1.5s)**: As soon as tracking begins with level shoulders, Aligned keeps the first ~24 steady frames and seeds the baseline from the **most upright ~30%** of them.
+- **Periodic Re-Assessment (Every 30s)**: Keeps a rolling 45-second window of pose samples. Every 30 seconds, it ranks the window by uprightness and blends the **top 20%** into the baseline (`alpha = 0.28`) **asymmetrically**: movement toward a more upright pose is free, and movement toward a slouch is tightly capped so sustained slouching cannot become the new "100".
+- **Passive Decision Classifier Training**: During each periodic assessment, if sufficient natural spread exists between your top 20% (upright) and bottom 20% (forward-drifted) frames, Aligned automatically updates a lightweight linear projection vector (`scorePersonalizedModel`) tailored to your camera angle and body proportions. The model and the optional depth map can raise a forward-head penalty. They cannot zero one that the pose already shows.
+- **Instant Reposition Adaptation**: If you scoot your chair, shift your desk, or tilt your laptop screen (`posMove > 0.11` or `scaleMove > 0.16`) and settle for ~1.5 seconds, Aligned always updates the position and scale anchors. It blends the posture baseline only when the new pose ranks at least as upright as the current baseline, so leaning toward the screen does not erase it.
 
 ### 4. On-Device Alerts & Saveable Timeline
 - **Alerts (all on by default)**: Gentle two-tone Web Audio chime, OS Browser Notifications (for working in other tabs), and mobile haptic vibration, with adjustable **Grace Delay** and **Sensitivity**.

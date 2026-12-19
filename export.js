@@ -141,7 +141,7 @@ export function buildExportSummary(state) {
   const topCause = causeBreakdown[0]?.cause || 'None — stayed aligned';
 
   const breathingRating =
-    avgScore >= 78 ? 'Open' : avgScore >= 55 ? 'Mild Restriction' : 'Tight / Compressed';
+    avgScore >= 78 ? 'Open (est.)' : avgScore >= 55 ? 'Mild (est.)' : 'Closed (est.)';
 
   const gradeLabel =
     avgScore >= 85
@@ -158,15 +158,15 @@ export function buildExportSummary(state) {
   // Build plain-English insight + recommendations
   let insightHeadline = 'Solid upright endurance across your session';
   let insightBody =
-    'Your head stayed stacked over your shoulders for most of the session, keeping your diaphragm open for deeper breathing.';
+    'Your head stayed stacked over your shoulders for most of the session, keeping your chest and neck open.';
   const recommendations = [];
 
   if (avgScore >= 85 && episodes.length <= 1) {
-    insightHeadline = 'Strong alignment & open breathing space';
+    insightHeadline = 'Strong alignment, chest and neck open';
     insightBody = `You stayed aligned ${alignedPct}% of the time with minimal drift. Keep taking short movement breaks every 45–60 minutes to lock in this baseline.`;
   } else if (topCause.toLowerCase().includes('head') || topCause.toLowerCase().includes('neck')) {
     insightHeadline = 'Primary pattern: forward head drift';
-    insightBody = `Most dips came from "${topCause}". Raising your display closer to eye level and nudging your chin gently back will relieve neck strain and open your airway.`;
+    insightBody = `Most dips came from "${topCause}". Raising your display closer to eye level and nudging your chin gently back will ease neck strain.`;
   } else if (
     topCause.toLowerCase().includes('shoulder') ||
     topCause.toLowerCase().includes('chest') ||
@@ -196,7 +196,7 @@ export function buildExportSummary(state) {
 
   if (avgScore < 78) {
     recommendations.push(
-      'Breathing space: Un-round your shoulders and lift your sternum slightly to give your diaphragm full room to expand.'
+      'Chest & neck: Un-round your shoulders and lift your sternum slightly so your chest stays open.'
     );
   } else {
     recommendations.push(
@@ -439,9 +439,9 @@ export async function exportShareCardPng(state, showToast) {
       sub: `${formatDurationHuman(s.alignedSeconds)} upright`,
     },
     {
-      label: 'BREATHING SPACE',
+      label: 'CHEST & NECK',
       value: s.breathingRating.split(' ')[0],
-      sub: s.avgScore >= 78 ? 'Open diaphragm' : s.avgScore >= 55 ? 'Mild narrowing' : 'Compressed ribcage',
+      sub: s.avgScore >= 78 ? 'Openness (est.)' : s.avgScore >= 55 ? 'Mildly closed (est.)' : 'Closed in (est.)',
     },
     {
       label: 'SLOUCH ALERTS',
@@ -792,7 +792,7 @@ export async function exportReportPdf(state, showToast) {
       sub: s.avgRecoverySec !== null ? `Avg recovery: ${s.avgRecoverySec}s` : 'No slouch episodes',
     },
     {
-      label: 'BREATHING SPACE',
+      label: 'CHEST & NECK (EST.)',
       value: s.breathingRating.split(' ')[0],
       sub: `${s.alignedPct}% ok · ${s.driftPct}% drift · ${s.slouchPct}% low`,
     },
@@ -850,7 +850,7 @@ export async function exportReportPdf(state, showToast) {
   doc.setTextColor(22, 42, 36);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
-  doc.text('Ergonomic & Breathing Analysis', margin, y);
+  doc.text('Posture Analysis', margin, y);
 
   let ly = y + 14;
   doc.setFillColor(240, 248, 244);
@@ -1007,7 +1007,7 @@ export async function exportSessionExcel(state, showToast) {
     ['Aligned Time (%)', `${s.alignedPct}%`],
     ['Mild Drift Time (%)', `${s.driftPct}%`],
     ['Slouching Time (%)', `${s.slouchPct}%`],
-    ['Breathing Space Rating', s.breathingRating],
+    ['Chest & Neck Openness (est.)', s.breathingRating],
     ['Slouch Alerts Triggered', s.alertsTriggered],
     ['Slouch Episodes Logged', s.episodes.length],
     ['Average Recovery Time (sec)', s.avgRecoverySec !== null ? s.avgRecoverySec : 'N/A'],

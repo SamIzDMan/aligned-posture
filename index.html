@@ -140,10 +140,10 @@
           </div>
 
           <div class="kpi-card">
-            <div class="kpi-label"><span>Breathing Space</span></div>
+            <div class="kpi-label"><span>Chest &amp; Neck Openness (est.)</span></div>
             <div class="kpi-value-row">
               <span class="kpi-value" id="kpi-breathing-status" data-testid="text-breathing-status">--</span>
-              <span class="kpi-sub" id="kpi-breathing-sub">Airway &amp; diaphragm</span>
+              <span class="kpi-sub" id="kpi-breathing-sub">Posture estimate</span>
             </div>
           </div>
         </section>
@@ -172,6 +172,23 @@
                 <button
                   type="button"
                   class="pill-btn"
+                  id="recalibrate-btn"
+                  data-testid="button-recalibrate"
+                >
+                  Recalibrate
+                </button>
+                <button
+                  type="button"
+                  class="pill-btn"
+                  id="lock-baseline-btn"
+                  aria-pressed="false"
+                  data-testid="button-lock-baseline"
+                >
+                  Lock baseline
+                </button>
+                <button
+                  type="button"
+                  class="pill-btn"
                   id="reset-session-btn"
                   data-testid="button-reset-session"
                 >
@@ -196,7 +213,7 @@
 
                 <!-- Corrective Cue Banner -->
                 <div class="stage-cue-banner hidden" id="stage-cue-banner" role="status" aria-live="polite">
-                  <span id="stage-cue-text">Posture aligned — shoulders stacked, airway open.</span>
+                  <span id="stage-cue-text">Posture aligned — shoulders stacked, chest open.</span>
                   <span id="stage-cue-timer"></span>
                 </div>
 
@@ -234,6 +251,16 @@
               <!-- Stage Controls -->
               <div class="stage-toolbar">
                 <div class="btn-group">
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    id="camera-facing-btn"
+                    aria-pressed="false"
+                    aria-label="Switch to rear camera"
+                    data-testid="button-camera-facing"
+                  >
+                    Rear camera
+                  </button>
                   <button
                     type="button"
                     class="btn btn-ghost"
@@ -393,8 +420,8 @@
             <div class="settings-grid">
               <div class="setting-row">
                 <div class="setting-text">
-                  <span class="setting-title">Periodic Auto-Assessment</span>
-                  <span class="setting-desc">Assesses automatically at startup &amp; every 30s — no clicks needed</span>
+                  <span class="setting-title">Auto-recalibration</span>
+                  <span class="setting-desc">On by default. Turn off to lock the current baseline. Never required.</span>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="toggle-autoadapt" checked data-testid="toggle-autoadapt" />
@@ -405,10 +432,10 @@
               <div class="setting-row">
                 <div class="setting-text">
                   <span class="setting-title">Enhanced Front Depth (Local AI)</span>
-                  <span class="setting-desc" id="depth-status-desc">Runs Depth Anything V2 locally (~30 MB, WebGPU/WASM)</span>
+                  <span class="setting-desc" id="depth-status-desc">Off by default. Optional Depth Anything V2 (~25–50 MB) when enabled.</span>
                 </div>
                 <label class="switch">
-                  <input type="checkbox" id="toggle-depth" checked data-testid="toggle-depth" />
+                  <input type="checkbox" id="toggle-depth" data-testid="toggle-depth" />
                   <span class="switch-slider"></span>
                 </label>
               </div>

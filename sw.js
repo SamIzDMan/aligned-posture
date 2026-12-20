@@ -6,7 +6,7 @@ const SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/?$/, '/'
 const LEAF = SCOPE_PATH.replace(/\/+$/, '').split('/').filter(Boolean).pop() || '';
 const IS_PREVIEW = LEAF === 'dev' || /^pr-\d+$/.test(LEAF);
 const LABEL = IS_PREVIEW ? LEAF : 'prod';
-const CACHE_NAME = `aligned-pwa-${LABEL}-v12`;
+const CACHE_NAME = `aligned-pwa-${LABEL}-v13`;
 
 const APP_SHELL = [
   './',

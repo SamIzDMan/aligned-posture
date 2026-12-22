@@ -2062,9 +2062,6 @@ function renderStage(lm, evalResult) {
     ctx.lineTo(rSh.x, rSh.y);
     ctx.moveTo(shMid.x, shMid.y);
     ctx.lineTo(nose.x, nose.y);
-    ctx.moveTo(lEar.x, lEar.y);
-    ctx.lineTo(nose.x, nose.y);
-    ctx.lineTo(rEar.x, rEar.y);
     if (lElb) {
       ctx.moveTo(lSh.x, lSh.y);
       ctx.lineTo(lElb.x, lElb.y);
@@ -2099,28 +2096,51 @@ function renderStage(lm, evalResult) {
       });
     }
 
-    if (lEye && rEye && !(state.source === 'demo' || state.skeletonOnly)) {
+    const lEyeVisible = Boolean(lm[2] && (lm[2].visibility ?? 0.6) > EYE_VIS_MIN);
+    const rEyeVisible = Boolean(lm[5] && (lm[5].visibility ?? 0.6) > EYE_VIS_MIN);
+    const rollAbs = Math.abs(evalResult?.rollDelta ?? 0);
+    const tiltColor =
+      rollAbs <= HEAD_ROLL_DEADZONE_DEG ? 'rgba(180, 214, 204, 0.85)' : rollAbs <= 7 ? '#e09a45' : '#e06a5a';
+    const drawEye = (eyePt, visible) => {
+      if (!eyePt || !visible) return;
       ctx.save();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = tiltColor;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(lEye.x, lEye.y);
-      ctx.lineTo(rEye.x, rEye.y);
+      ctx.moveTo(nose.x, nose.y);
+      ctx.lineTo(eyePt.x, eyePt.y);
       ctx.stroke();
-      [lEye, rEye].forEach((pt) => {
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
-        ctx.fill();
-      });
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(eyePt.x, eyePt.y, 4.0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
-    }
+    };
+    drawEye(lEye, lEyeVisible);
+    drawEye(rEye, rEyeVisible);
+
+    const rx = Math.max(26, Math.abs(rEar.x - lEar.x) * 0.55);
+    const ry = rx * 1.22;
+    const headCx = nose.x;
+    const headCy = nose.y - 4;
+    const overlayOnly = !(state.source === 'demo' || state.skeletonOnly);
+    const tiltA = lEyeVisible && rEyeVisible && lEye && rEye ? lEye : lEar;
+    const tiltB = lEyeVisible && rEyeVisible && lEye && rEye ? rEye : rEar;
+    const headRollRad = Math.atan2(tiltB.y - tiltA.y, tiltB.x - tiltA.x);
+
+    ctx.save();
+    ctx.strokeStyle = evalResult?.isForwardHead
+      ? 'rgba(224, 106, 90, 0.65)'
+      : overlayOnly
+      ? 'rgba(255,255,255,0.28)'
+      : 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = evalResult?.isForwardHead ? 2.5 : overlayOnly ? 1.6 : 2;
+    ctx.beginPath();
+    ctx.ellipse(headCx, headCy, rx, ry, headRollRad, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
 
     if (state.source === 'demo' || state.skeletonOnly) {
-      const rx = Math.max(26, Math.abs(rEar.x - lEar.x) * 0.55);
-      const ry = rx * 1.22;
-      const headCx = nose.x;
-      const headCy = nose.y - 4;
       const shSpanPx = Math.max(8, Math.hypot(rSh.x - lSh.x, rSh.y - lSh.y));
       const baseRatio = state.baseline.front?.headToShoulderRatio ?? 0.41;
       const baseRx = Math.max(22, baseRatio * shSpanPx * 0.55);
@@ -2132,33 +2152,6 @@ function renderStage(lm, evalResult) {
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.ellipse(headCx, headCy, baseRx, baseRy, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-
-      ctx.strokeStyle = evalResult?.isForwardHead
-        ? 'rgba(224, 106, 90, 0.65)'
-        : 'rgba(255,255,255,0.22)';
-      ctx.lineWidth = evalResult?.isForwardHead ? 2.5 : 2;
-      ctx.beginPath();
-      ctx.ellipse(headCx, headCy, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-
-      const eyesOk =
-        lm[2] &&
-        lm[5] &&
-        (lm[2].visibility ?? 0.6) > EYE_VIS_MIN &&
-        (lm[5].visibility ?? 0.6) > EYE_VIS_MIN;
-      const tiltA = eyesOk && lEye && rEye ? lEye : lEar;
-      const tiltB = eyesOk && lEye && rEye ? rEye : rEar;
-      const rollAbs = Math.abs(evalResult?.rollDelta ?? 0);
-      const tiltColor =
-        rollAbs <= HEAD_ROLL_DEADZONE_DEG ? 'rgba(180, 214, 204, 0.85)' : rollAbs <= 7 ? '#e09a45' : '#e06a5a';
-      ctx.save();
-      ctx.strokeStyle = tiltColor;
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(tiltA.x, tiltA.y);
-      ctx.lineTo(tiltB.x, tiltB.y);
       ctx.stroke();
       ctx.restore();
 
@@ -2187,7 +2180,7 @@ function renderStage(lm, evalResult) {
       ctx.restore();
     }
 
-    [lSh, rSh, lEar, rEar, nose].forEach((pt) => {
+    [lSh, rSh, nose].forEach((pt) => {
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, 5.5, 0, Math.PI * 2);

@@ -524,48 +524,58 @@ function computeHeadOutline(lm, prev = state.headOutlineSmooth) {
   const tiltA = eyesOk ? lEye : lEar;
   const tiltB = eyesOk ? rEye : rEar;
   const rotation = Math.atan2(tiltB.y - tiltA.y, tiltB.x - tiltA.x);
-  const earMid = { x: (lEar.x + rEar.x) / 2, y: (lEar.y + rEar.y) / 2 };
   const eyeMid = eyesOk
     ? { x: (lEye.x + rEye.x) / 2, y: (lEye.y + rEye.y) / 2 }
-    : earMid;
+    : { x: (lEar.x + rEar.x) / 2, y: (lEar.y + rEar.y) / 2 };
   const mouthMid =
     lMouth && rMouth
       ? { x: (lMouth.x + rMouth.x) / 2, y: (lMouth.y + rMouth.y) / 2 }
-      : { x: lm[0].x, y: lm[0].y + 0.035 };
-  const earDist = Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y);
-  const eyeDist = eyesOk ? Math.hypot(rEye.x - lEye.x, rEye.y - lEye.y) : earDist * 0.48;
-  const eyeMouth = Math.max(0.02, Math.hypot(mouthMid.x - eyeMid.x, mouthMid.y - eyeMid.y));
+      : { x: lm[0].x, y: lm[0].y + Math.hypot(eyeMid.x - lm[0].x, eyeMid.y - lm[0].y) };
+  const eyeDist = eyesOk ? Math.hypot(rEye.x - lEye.x, rEye.y - lEye.y) : 0;
+  const sideX = Math.cos(rotation);
+  const sideY = Math.sin(rotation);
+  const earReliable = (ear, other) => {
+    if (!ear || (ear.visibility ?? 0.9) < 0.5) return false;
+    if (!other || !eyesOk) return true;
+    const dist = Math.hypot(ear.x - eyeMid.x, ear.y - eyeMid.y);
+    const otherDist = Math.hypot(other.x - eyeMid.x, other.y - eyeMid.y);
+    return dist >= otherDist * 0.55;
+  };
+  const lEarOk = earReliable(lEar, rEar);
+  const rEarOk = earReliable(rEar, lEar);
+  // A hidden or badly placed ear must not pull the center toward the nose.
+  let leftEar = lEar;
+  let rightEar = rEar;
+  if (lEarOk !== rEarOk && eyesOk) {
+    const span = Math.max(eyeDist * 2.32, Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y) * 0.72);
+    if (rEarOk) leftEar = { x: rEar.x - sideX * span, y: rEar.y - sideY * span, visibility: 0.4 };
+    else rightEar = { x: lEar.x + sideX * span, y: lEar.y + sideY * span, visibility: 0.4 };
+  }
+  const earMid = { x: (leftEar.x + rightEar.x) / 2, y: (leftEar.y + rightEar.y) / 2 };
+  const earDist = Math.hypot(rightEar.x - leftEar.x, rightEar.y - leftEar.y);
+  const eyeMouth = Math.max(earDist * 0.28, Math.hypot(mouthMid.x - eyeMid.x, mouthMid.y - eyeMid.y));
   const downX = mouthMid.x - eyeMid.x;
   const downY = mouthMid.y - eyeMid.y;
   const downLen = Math.max(1e-6, Math.hypot(downX, downY));
   const ux = downX / downLen;
   const uy = downY / downLen;
-  // Ear midpoint stays near the skull center when the head turns; shift down the
-  // face axis so the oval covers chin through the top of the head.
-  let cx = earMid.x + ux * eyeMouth * 0.28;
-  let cy = earMid.y + uy * eyeMouth * 0.28;
-  let rx = Math.max(earDist * 0.7, eyeDist * 1.45, (prev?.rx || 0) * 0.92, 0.045);
-  const crown = { x: eyeMid.x - ux * eyeMouth * 1.55, y: eyeMid.y - uy * eyeMouth * 1.55 };
-  const chin = { x: mouthMid.x + ux * eyeMouth * 0.85, y: mouthMid.y + uy * eyeMouth * 0.85 };
+  // Crown and chin set the vertical span. The center is midway between them,
+  // then shifted onto the ear midpoint so a turn does not follow the nose.
+  const crown = { x: eyeMid.x - ux * eyeMouth * 1.62, y: eyeMid.y - uy * eyeMouth * 1.62 };
+  const chin = { x: mouthMid.x + ux * eyeMouth * 0.73, y: mouthMid.y + uy * eyeMouth * 0.73 };
+  let cx = (crown.x + chin.x) / 2;
+  let cy = (crown.y + chin.y) / 2;
+  const lateral = (earMid.x - cx) * sideX + (earMid.y - cy) * sideY;
+  cx += sideX * lateral;
+  cy += sideY * lateral;
+  let rx = Math.max(earDist * 0.54, (prev?.rx || 0) * 0.94);
   let ry = Math.max(
     Math.hypot(crown.x - cx, crown.y - cy),
     Math.hypot(chin.x - cx, chin.y - cy),
-    eyeMouth * 2.15,
-    (prev?.ry || 0) * 0.92
+    rx * 1.28,
+    (prev?.ry || 0) * 0.94
   );
-
-  const enclose = (pt) => {
-    if (!pt) return;
-    const dx = pt.x - cx;
-    const dy = pt.y - cy;
-    const c = Math.cos(rotation);
-    const s = Math.sin(rotation);
-    const lx = dx * c + dy * s;
-    const ly = -dx * s + dy * c;
-    rx = Math.max(rx, Math.abs(lx) * 1.12);
-    ry = Math.max(ry, Math.abs(ly) * 1.12);
-  };
-  [lEye, rEye, lEar, rEar, lMouth, rMouth, crown, chin].forEach(enclose);
+  ry = Math.min(Math.max(ry, rx * 1.22), rx * 1.6);
 
   const next = { cx, cy, rx, ry, rotation };
   if (!prev) return next;
@@ -2270,19 +2280,30 @@ function renderStage(lm, evalResult) {
     ctx.restore();
 
     if (state.source === 'demo' || state.skeletonOnly) {
+      const shSpanPx = Math.max(8, Math.hypot(rSh.x - lSh.x, rSh.y - lSh.y));
+      const earSpanPx = Math.max(8, Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y));
+      const baseRatio = state.baseline.front?.headToShoulderRatio ?? earSpanPx / shSpanPx;
+      const sizeScale = (baseRatio * shSpanPx) / earSpanPx;
+      const baseRx = rx * sizeScale;
+      const baseRy = ry * sizeScale;
+      const shoulderRoll = Math.atan2(rSh.y - lSh.y, rSh.x - lSh.x);
+      const baseRoll = shoulderRoll + ((state.baseline.front?.headTiltDeg ?? 0) * Math.PI) / 180;
+
       ctx.save();
       ctx.setLineDash([4, 5]);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.ellipse(headCx, headCy, rx, ry, headRollRad, 0, Math.PI * 2);
+      ctx.ellipse(headCx, headCy, baseRx, baseRy, baseRoll, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
 
       const pitchDelta = evalResult?.pitchDelta ?? 0;
-      const barH = Math.max(36, ry * 1.35);
+      const outerRx = Math.max(rx, baseRx);
+      const outerRy = Math.max(ry, baseRy);
+      const barH = Math.max(36, outerRy * 1.35);
       const barW = 5;
-      const barX = headCx + rx + 12;
+      const barX = headCx + outerRx + 12;
       const barY = headCy - barH / 2;
       ctx.save();
       ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';

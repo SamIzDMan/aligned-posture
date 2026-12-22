@@ -181,13 +181,15 @@ const PAGE_SCRIPT = String.raw`
       };
     };
 
+    // 16:9 pixel proportions: ear breadth ~0.14 normalized x, eye-to-mouth ~0.47 of that breadth.
+    const eyeMouthY = 0.117 * scale;
     const nose = rot(cx + Math.sin(yaw) * 0.055 * scale, faceCy);
-    const lEye = rot(cx - eyeHalf + Math.sin(yaw) * 0.012 * scale, shY - neck - 0.02 * scale + drop);
-    const rEye = rot(cx + eyeHalf + Math.sin(yaw) * 0.012 * scale, shY - neck - 0.02 * scale + drop);
-    const lEar = rot(cx - earHalf - Math.max(0, Math.sin(yaw)) * 0.018 * scale, shY - neck - 0.01 * scale + drop);
-    const rEar = rot(cx + earHalf - Math.min(0, Math.sin(yaw)) * 0.018 * scale, shY - neck - 0.01 * scale + drop);
-    const lMouth = rot(cx - eyeHalf * 0.65, shY - neck + 0.035 * scale + drop);
-    const rMouth = rot(cx + eyeHalf * 0.65, shY - neck + 0.035 * scale + drop);
+    const lEye = rot(cx - eyeHalf + Math.sin(yaw) * 0.012 * scale, faceCy - eyeMouthY * 0.28);
+    const rEye = rot(cx + eyeHalf + Math.sin(yaw) * 0.012 * scale, faceCy - eyeMouthY * 0.28);
+    const lEar = rot(cx - earHalf - Math.max(0, Math.sin(yaw)) * 0.018 * scale, faceCy - eyeMouthY * 0.22);
+    const rEar = rot(cx + earHalf - Math.min(0, Math.sin(yaw)) * 0.018 * scale, faceCy - eyeMouthY * 0.22);
+    const lMouth = rot(cx - eyeHalf * 0.65, faceCy + eyeMouthY * 0.72);
+    const rMouth = rot(cx + eyeHalf * 0.65, faceCy + eyeMouthY * 0.72);
     lm[0] = { ...nose, z: -0.14 - posFwd * 0.09, visibility: 0.98 };
     lm[2] = { ...lEye, z: -0.13 - posFwd * 0.09, visibility: 0.98 };
     lm[5] = { ...rEye, z: -0.13 - posFwd * 0.09, visibility: 0.98 };
@@ -687,13 +689,19 @@ const PAGE_SCRIPT = String.raw`
     },
   ];
 
+  function toIso(lm) {
+    const aspect = 16 / 9;
+    return lm.map((pt) => (pt ? { ...pt, x: pt.x * aspect, y: pt.y } : pt));
+  }
+
   function currentOutline(lm) {
-    if (typeof api.computeHeadOutline === 'function') return api.computeHeadOutline(lm, null);
-    const nose = lm[0];
-    const lEar = lm[7];
-    const rEar = lm[8];
-    const lEye = lm[2];
-    const rEye = lm[5];
+    const iso = toIso(lm);
+    if (typeof api.computeHeadOutline === 'function') return api.computeHeadOutline(iso, null);
+    const nose = iso[0];
+    const lEar = iso[7];
+    const rEar = iso[8];
+    const lEye = iso[2];
+    const rEye = iso[5];
     const rx = Math.max(0.04, Math.abs(rEar.x - lEar.x) * 0.55);
     const rotation = Math.atan2(rEye.y - lEye.y, rEye.x - lEye.x);
     return {
@@ -726,8 +734,8 @@ const PAGE_SCRIPT = String.raw`
     ];
     return poses.map((pose) => {
       const frame = makeFrontFrame(pose.opts, rand);
-      const lm = frame.landmarks;
-      const outline = currentOutline(lm);
+      const lm = toIso(frame.landmarks);
+      const outline = currentOutline(frame.landmarks);
       const earMid = { x: (lm[7].x + lm[8].x) / 2, y: (lm[7].y + lm[8].y) / 2 };
       const eyeMid = { x: (lm[2].x + lm[5].x) / 2, y: (lm[2].y + lm[5].y) / 2 };
       const mouthMid = { x: (lm[9].x + lm[10].x) / 2, y: (lm[9].y + lm[10].y) / 2 };
@@ -736,15 +744,32 @@ const PAGE_SCRIPT = String.raw`
       const upY = eyeMid.y - mouthMid.y;
       const upLen = Math.max(1e-6, Math.hypot(upX, upY));
       const crown = {
-        x: eyeMid.x + (upX / upLen) * eyeMouth * 1.55,
-        y: eyeMid.y + (upY / upLen) * eyeMouth * 1.55,
+        x: eyeMid.x + (upX / upLen) * eyeMouth * 1.45,
+        y: eyeMid.y + (upY / upLen) * eyeMouth * 1.45,
+      };
+      const chin = {
+        x: mouthMid.x - (upX / upLen) * eyeMouth * 0.62,
+        y: mouthMid.y - (upY / upLen) * eyeMouth * 0.62,
       };
       const needed = [lm[2], lm[5], lm[7], lm[8], lm[9], lm[10], crown];
       const missing = needed.filter((pt) => !pointInOutline(pt, outline)).length;
       const earSpan = Math.hypot(lm[8].x - lm[7].x, lm[8].y - lm[7].y);
       const centerOff = Math.hypot(outline.cx - earMid.x, outline.cy - earMid.y);
       const centerFar = centerOff > earSpan * 0.32;
-      const failCount = missing + (centerFar ? 1 : 0);
+      const width = outline.rx * 2;
+      const height = outline.ry * 2;
+      const tooWide = width > earSpan * 1.28;
+      const tooTall = height > earSpan * 1.85;
+      const aspect = height / Math.max(1e-6, width);
+      const badAspect = aspect < 1.2 || aspect > 1.6;
+      const bottomPastChin = !pointInOutline(chin, outline, 1.18);
+      const failCount =
+        missing +
+        (centerFar ? 1 : 0) +
+        (tooWide ? 1 : 0) +
+        (tooTall ? 1 : 0) +
+        (badAspect ? 1 : 0) +
+        (bottomPastChin ? 1 : 0);
       return {
         name: pose.name,
         durationSec: 0,
@@ -765,7 +790,77 @@ const PAGE_SCRIPT = String.raw`
     });
   }
 
-  window.__runSyntheticSuite = () => cases.map(runCase).concat(runOutlineChecks());
+  function runBaselineSizeCheck() {
+    resetTracking();
+    const rand = mulberry32(401);
+    for (let i = 0; i < 30; i++) {
+      const frame = makeFrontFrame({ ...UPRIGHT, noise: 0 }, rand);
+      evaluatePosture(frame.landmarks, frame.worldLandmarks, i * 62);
+    }
+    const base = state.baseline.front;
+    const upright = toIso(makeFrontFrame({ ...UPRIGHT, noise: 0 }, rand).landmarks);
+    const lean = toIso(makeFrontFrame({ ...UPRIGHT, noise: 0, posFwd: 0.7, shW: 0.355 }, rand).landmarks);
+    const measure = (lm) => {
+      const outline = api.computeHeadOutline(lm, null);
+      const shSpan = Math.hypot(lm[12].x - lm[11].x, lm[12].y - lm[11].y);
+      const earSpan = Math.hypot(lm[8].x - lm[7].x, lm[8].y - lm[7].y);
+      const baseEar = (base?.headToShoulderRatio ?? 0.41) * shSpan;
+      return outline.rx / Math.max(1e-6, outline.rx * (baseEar / earSpan));
+    };
+    const atBase = measure(upright);
+    const leaned = measure(lean);
+    const fail = !base || Math.abs(atBase - 1) > 0.08 || leaned < 1.12;
+    return {
+      name: 'outline_baseline_size_ratio',
+      durationSec: 0,
+      meanScore: fail ? 0 : 100,
+      minScore: fail ? 0 : 100,
+      maxScore: 100,
+      alignedPct: fail ? 0 : 100,
+      alertCount: 0,
+      lastIssue: fail ? 'Baseline oval mismatch' : 'Aligned',
+      lastLabel: 'base ' + atBase.toFixed(2) + ' lean ' + leaned.toFixed(2),
+      lastScore: fail ? 0 : 100,
+      missing: fail ? 1 : 0,
+      expect: { requireOutlineEnclosure: true },
+    };
+  }
+
+  function runCameraPoseFixture() {
+    // Screenshot-pixel fixture only. No photo is stored in the repo.
+    const blank = () => Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0, visibility: 0.05 }));
+    const lm = blank();
+    lm[0] = { x: 412, y: 301, visibility: 0.98 };
+    lm[2] = { x: 379, y: 259, visibility: 0.98 };
+    lm[5] = { x: 459, y: 263, visibility: 0.98 };
+    lm[7] = { x: 340, y: 275, visibility: 0.28 };
+    lm[8] = { x: 533, y: 300, visibility: 0.96 };
+    lm[9] = { x: 404, y: 354, visibility: 0.95 };
+    lm[10] = { x: 430, y: 354, visibility: 0.95 };
+    const outline = api.computeHeadOutline(lm, null);
+    const near = (value, target) => Math.abs(value - target) <= target * 0.1;
+    const fail = !outline || !near(outline.cx, 440) || !near(outline.cy, 266) || !near(outline.rx, 105) || !near(outline.ry, 160);
+    return {
+      name: 'outline_camera_pose_fixture',
+      durationSec: 0,
+      meanScore: fail ? 0 : 100,
+      minScore: fail ? 0 : 100,
+      maxScore: 100,
+      alignedPct: fail ? 0 : 100,
+      alertCount: 0,
+      lastIssue: fail ? 'Outline fixture miss' : 'Aligned',
+      lastLabel: outline
+        ? 'c ' + outline.cx.toFixed(1) + ',' + outline.cy.toFixed(1) + ' r ' + outline.rx.toFixed(1) + 'x' + outline.ry.toFixed(1)
+        : 'none',
+      lastScore: fail ? 0 : 100,
+      outline,
+      missing: fail ? 1 : 0,
+      expect: { requireOutlineEnclosure: true },
+    };
+  }
+
+  window.__runSyntheticSuite = () =>
+    cases.map(runCase).concat(runOutlineChecks(), [runBaselineSizeCheck(), runCameraPoseFixture()]);
 })();
 `;
 

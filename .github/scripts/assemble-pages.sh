@@ -178,6 +178,15 @@ extract_tree() {
   mkdir -p "$dest"
   git archive --format=tar "$tree" | tar -x -C "$dest"
   rm -rf "$dest/.github"
+  stamp_asset_versions "$tree" "$dest"
+}
+
+stamp_asset_versions() {
+  local tree=$1 dest=$2 sha
+  sha=$(git rev-parse --short=12 "$tree" 2>/dev/null || true)
+  [[ -n "$sha" && -f "$dest/index.html" ]] || return 0
+  # Query strings keep prod, dev, and preview paths relative while forcing a refresh.
+  sed -i -E "s#(href=\"\\./(base|style)\\.css)\"#\\1?v=${sha}\"#; s#(src=\"\\./app\\.js)\"#\\1?v=${sha}\"#" "$dest/index.html"
 }
 
 clear_reserved_paths() {

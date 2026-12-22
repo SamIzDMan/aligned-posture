@@ -65,14 +65,14 @@ self.onmessage = async (event) => {
       const data = tensor.data;
       const [h, w] = tensor.dims.slice(-2);
 
-      // Sample small 3x3 neighborhood average around normalized (x, y)
+      // Sample a 7x7 neighborhood so one noisy pixel cannot swing the gap.
       const sampleAt = (nx, ny) => {
-        const cx = Math.max(1, Math.min(w - 2, Math.round(nx * (w - 1))));
-        const cy = Math.max(1, Math.min(h - 2, Math.round(ny * (h - 1))));
+        const cx = Math.max(3, Math.min(w - 4, Math.round(nx * (w - 1))));
+        const cy = Math.max(3, Math.min(h - 4, Math.round(ny * (h - 1))));
         let sum = 0;
         let count = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -3; dy <= 3; dy++) {
+          for (let dx = -3; dx <= 3; dx++) {
             sum += data[(cy + dy) * w + (cx + dx)];
             count++;
           }
@@ -80,13 +80,13 @@ self.onmessage = async (event) => {
         return sum / count;
       };
 
-      // Normalize across frame dynamic range so depth gap is scale-consistent
-      let minVal = Infinity;
-      let maxVal = -Infinity;
-      for (let i = 0; i < data.length; i += 8) {
-        if (data[i] < minVal) minVal = data[i];
-        if (data[i] > maxVal) maxVal = data[i];
-      }
+      // Robust 10th–90th percentile span so a bright background pixel cannot
+      // rescale the whole face-vs-shoulder gap.
+      const sampled = [];
+      for (let i = 0; i < data.length; i += 8) sampled.push(data[i]);
+      sampled.sort((a, b) => a - b);
+      const minVal = sampled[Math.floor(sampled.length * 0.1)] ?? sampled[0];
+      const maxVal = sampled[Math.floor(sampled.length * 0.9)] ?? sampled[sampled.length - 1];
       const span = Math.max(1e-4, maxVal - minVal);
 
       const faceD = (sampleAt(points.nose.x, points.nose.y) - minVal) / span;

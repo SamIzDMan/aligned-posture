@@ -45,22 +45,22 @@ If you move your laptop or phone mid-session, Aligned detects the new angle and 
 Aligned uses MediaPipe's 33-landmark pose output (no extra face-mesh download required):
 
 - **Front View (Laptop Webcam)** — tracks **Nose (`0`)**, **Eyes (`2, 5`)**, **Ears (`7, 8`)**, **Mouth (`9, 10`)**, **Shoulders (`11, 12`)**, and **Elbows (`13, 14`)**:
-  - **Directional Forward Head**: Fuses 3D nose-to-shoulder `z`-depth (`worldLandmarks`), **eye-to-eye distance relative to shoulder width** (more stable than ears when hair covers ears or you turn slightly), and ear-to-shoulder ratio. Grading is directional: a pose that is leaning back gets **zero forward-head penalty**, while moving your head forward triggers a steep nonlinear penalty. Depth Anything V2 (on by default) can add to that penalty; it cannot erase it.
+  - **Directional Forward Head**: Fuses 3D nose-to-shoulder `z`-depth (`worldLandmarks`), **eye-to-eye distance relative to shoulder width** (more stable than ears when hair covers ears or you turn slightly), and ear-to-shoulder ratio. A slouch alert needs agreement between independent signals, or a large sustained change in a reliable one. Thresholds widen with the noise measured during your baseline. Depth Anything V2 (on by default) scores only after a depth baseline has been learned for this user in this position; it never uses a hardcoded gap, and a stale or jittery reading is ignored. The Forward Head label names the signal that actually drove the penalty. Shoulders that stay inside the frame with good visibility count as normal tracking, including near the bottom edge. If the shoulders are truly out of frame, Aligned shows Can't judge instead of a high score.
   - **Head-Pitch Filtering**: Compares eye height vs. ear and mouth height (`headPitchRatio`) to distinguish *glancing down at your keyboard* from *jutting your chin and neck forward*. Brief glances keep a grace window (~9s); sustained chin-down then scores `headPitchPenalty`.
   - **Lateral Head Tilt (roll)**: Prefers the eye line (`2`/`5`) when both eyes are visible, otherwise the ear line (`7`/`8`). Roll is measured relative to the shoulder line and the calibrated `headTiltDeg` baseline, with a ~3° dead zone.
   - **Head-Turn Guard**: Nose offset and eye-span shrinkage detect a turn toward a side monitor. Turned frames halve roll/pitch penalties, pause the downward-pitch timer, and stay out of baseline samples.
   - **Shoulders, Upper Arms & Chest Rounding**: Tracks **signed** shoulder tilt against the signed baseline (static camera roll cancels), **stress shrugging** (shoulders creeping up toward ears, shrinking `neckSpaceRatio`), and **rounded / caved-in shoulders** (inward elbow pinch and 3D shoulder-to-elbow forward roll).
-  - **Skeleton-only overlays (front)**: Faint dashed baseline head-size oval, roll-colored eye/ear tilt axis, and a small vertical pitch bar. Side view stays the existing ear–shoulder–hip figure.
+  - **Front-view face drawing**: Head outline centered from the ear midpoint and eye line, sized from ear distance and eye-to-mouth height, and tilted with head roll, nose dot, one dot per visible eye joined to the nose, and the nose-to-shoulder line. Ear landmarks still drive scoring and head size, but ear dots and ear-to-nose lines are not drawn. Nose-to-eye lines carry the teal/orange/red roll color. Skeleton Only also keeps the faint dashed baseline head-size oval and the pitch bar. Side view stays the existing ear–shoulder–hip figure.
 - **Side View (Phone on Desk)** — tracks **Ear (`7/8`)**, **Shoulder (`11/12`)**, and **Hip (`23/24`)**:
   - **Signed Forward-Head Angle (CVA proxy)**: Measures the signed ear-over-shoulder angle from vertical, in true degrees, relative to facing direction — forward head drops the score strictly, while resting your head back gets zero penalty. Labels show the live angle and the baseline.
   - **Thoracic Stack & Chest/Neck Openness (est.)**: Measures forward upper-back rounding (`shoulder → hip`). The third signal estimates chest and neck openness from that stack. It is not a diaphragm or airflow measurement.
 
 ### 3. Zero-Click Automatic Assessment & Passive Decision Model
 Tracking starts with no required taps. Two optional controls sit on the monitor: **Recalibrate** (one shot, from the most upright frames) and **Lock baseline** (stops ongoing adaptation). The same lock is the Auto-recalibration switch in Settings.
-- **Automatic Startup Lock (~1.5s)**: As soon as tracking begins with level shoulders, Aligned keeps the first ~24 steady frames and seeds the baseline from the **most upright ~30%** of them.
-- **Periodic Re-Assessment (Every 30s)**: Keeps a rolling 45-second window of pose samples. Every 30 seconds, it ranks the window by uprightness and blends the **top 20%** into the baseline (`alpha = 0.28`) **asymmetrically**: movement toward a more upright pose is free, and movement toward a slouch is tightly capped so sustained slouching cannot become the new "100".
-- **Passive Decision Classifier Training**: During each periodic assessment, if sufficient natural spread exists between your top 20% (upright) and bottom 20% (forward-drifted) frames, Aligned automatically updates a lightweight linear projection vector (`scorePersonalizedModel`) tailored to your camera angle and body proportions. The model and the depth map can raise a forward-head penalty. They cannot zero one that the pose already shows.
-- **Instant Reposition Adaptation**: If you scoot your chair, shift your desk, or tilt your laptop screen (`posMove > 0.11` or `scaleMove > 0.16`) and settle for ~1.5 seconds, Aligned always updates the position and scale anchors. It blends the posture baseline only when the new pose ranks at least as upright as the current baseline, so leaning toward the screen does not erase it.
+- **Automatic Startup Lock (~1.5s)**: As soon as tracking begins with level shoulders, Aligned keeps the first ~24 steady frames and seeds the baseline from the **median** of those frames, and records the measured noise of the forward-head signals.
+- **Periodic Re-Assessment (Every 30s)**: Keeps a rolling 45-second window of pose samples. Every 30 seconds, it blends the median of frames that still look like the current sitting pose. Frames that already look like a forward-head slouch are left out, so a gradual slouch cannot become the new "100".
+- **Passive Decision Classifier Training**: The personalized model trains only when weaker frames actually show forward-head drift relative to the shoulders. The model can reinforce a penalty that pose signals already support. It cannot create a slouch alert by itself.
+- **Reposition Adaptation**: A chair, distance, or laptop-lid move is recognized when the head and shoulders translate or scale together while the head stays stacked over the shoulders. Aligned then shows an **Adjusting** state, takes a full new baseline, and discards old-position history and the personalized model. Isolated bad frames are ignored. A lean-in or slouch that changes the head relative to the shoulders is still scored as posture. If a move is ambiguous, the baseline stays put and **Recalibrate** is highlighted. **Lock baseline** keeps the current reference and asks you to recalibrate after a real move.
 
 ### 4. On-Device Alerts & Saveable Timeline
 - **Alerts (all on by default)**: Gentle two-tone Web Audio chime, OS Browser Notifications (for working in other tabs), and mobile haptic vibration, with adjustable **Grace Delay** and **Sensitivity**.
@@ -82,6 +82,11 @@ Tracking starts with no required taps. Two optional controls sit on the monitor:
 Serve the folder over any local static HTTP server (required for ES modules & camera access):
 ```bash
 npx serve .
+```
+
+Synthetic scoring checks (these do not prove real-camera accuracy):
+```bash
+node tests/synthetic-posture.mjs
 ```
 
 ## Previews and releases

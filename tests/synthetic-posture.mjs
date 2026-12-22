@@ -157,25 +157,44 @@ const PAGE_SCRIPT = String.raw`
       shVis = 0.98,
       hipVis = 0.2,
       hipY = 0.92,
+      roll = 0,
+      yaw = 0,
     } = opts;
     const n = () => gauss(rand) * noise;
     const zn = () => gauss(rand) * worldZNoiseM;
     const lm = blankLm();
     const worldLm = blankLm();
     const scale = shW / 0.34;
-    const earHalf = 0.07 * scale * (1 + posFwd * 0.24);
+    const yawScale = Math.max(0.55, Math.cos(yaw));
+    const earHalf = 0.07 * scale * (1 + posFwd * 0.24) * yawScale;
     const eyeHalf = earHalf * 0.48;
     const drop = (headDrop + posFwd * 0.065) * scale;
     const tilt = posFwd * 0.01;
     const neck = 0.25 * scale;
+    const faceCy = shY - neck + drop;
+    const rot = (x, y) => {
+      const dx = x - cx;
+      const dy = y - faceCy;
+      return {
+        x: cx + dx * Math.cos(roll) - dy * Math.sin(roll) + Math.sin(yaw) * 0.035 * scale + n(),
+        y: faceCy + dx * Math.sin(roll) + dy * Math.cos(roll) + n(),
+      };
+    };
 
-    lm[0] = { x: cx + n(), y: shY - neck + drop + n(), z: -0.14 - posFwd * 0.09, visibility: 0.98 };
-    lm[2] = { x: cx - eyeHalf + n(), y: shY - neck - 0.02 * scale + drop + n(), z: -0.13 - posFwd * 0.09, visibility: 0.98 };
-    lm[5] = { x: cx + eyeHalf + n(), y: shY - neck - 0.02 * scale + drop + n(), z: -0.13 - posFwd * 0.09, visibility: 0.98 };
-    lm[7] = { x: cx - earHalf + n(), y: shY - neck - 0.01 * scale + drop + n(), z: -0.04, visibility: 0.96 };
-    lm[8] = { x: cx + earHalf + n(), y: shY - neck - 0.01 * scale + drop + n(), z: -0.04, visibility: 0.96 };
-    lm[9] = { x: cx - eyeHalf * 0.65 + n(), y: shY - neck + 0.035 * scale + drop + n(), z: -0.12, visibility: 0.95 };
-    lm[10] = { x: cx + eyeHalf * 0.65 + n(), y: shY - neck + 0.035 * scale + drop + n(), z: -0.12, visibility: 0.95 };
+    const nose = rot(cx + Math.sin(yaw) * 0.055 * scale, faceCy);
+    const lEye = rot(cx - eyeHalf + Math.sin(yaw) * 0.012 * scale, shY - neck - 0.02 * scale + drop);
+    const rEye = rot(cx + eyeHalf + Math.sin(yaw) * 0.012 * scale, shY - neck - 0.02 * scale + drop);
+    const lEar = rot(cx - earHalf - Math.max(0, Math.sin(yaw)) * 0.018 * scale, shY - neck - 0.01 * scale + drop);
+    const rEar = rot(cx + earHalf - Math.min(0, Math.sin(yaw)) * 0.018 * scale, shY - neck - 0.01 * scale + drop);
+    const lMouth = rot(cx - eyeHalf * 0.65, shY - neck + 0.035 * scale + drop);
+    const rMouth = rot(cx + eyeHalf * 0.65, shY - neck + 0.035 * scale + drop);
+    lm[0] = { ...nose, z: -0.14 - posFwd * 0.09, visibility: 0.98 };
+    lm[2] = { ...lEye, z: -0.13 - posFwd * 0.09, visibility: 0.98 };
+    lm[5] = { ...rEye, z: -0.13 - posFwd * 0.09, visibility: 0.98 };
+    lm[7] = { ...lEar, z: -0.04, visibility: 0.96 };
+    lm[8] = { ...rEar, z: -0.04, visibility: 0.96 };
+    lm[9] = { ...lMouth, z: -0.12, visibility: 0.95 };
+    lm[10] = { ...rMouth, z: -0.12, visibility: 0.95 };
     lm[11] = { x: cx - shW / 2 + n(), y: shY - tilt + n(), z: 0, visibility: shVis };
     lm[12] = { x: cx + shW / 2 + n(), y: shY + tilt + n(), z: 0, visibility: shVis };
     const elbHalf = (shW / 2) * (1.12 - posFwd * 0.16);
@@ -225,6 +244,12 @@ const PAGE_SCRIPT = String.raw`
     state.alerts.cooldownSec = 20;
     state.alerts.sensitivity = 2;
     state.tunedAspect = 16 / 9;
+    state.lowConfidence = false;
+    state.cantJudge = false;
+    state.shoulderTrackLevel = 'ok';
+    state.shoulderTrackPending = null;
+    state.shoulderTrackHold = 0;
+    state.headOutlineSmooth = null;
     if (typeof api.resetHarness === 'function') api.resetHarness();
   }
 
@@ -266,7 +291,10 @@ const PAGE_SCRIPT = String.raw`
     let lastEval = null;
     let sawAdjusting = false;
     let sawLowConfidence = false;
+    let sawCantJudge = false;
     let sawRecalibrateHint = false;
+    let confidenceFlips = 0;
+    let lastConfidence = null;
     let baselineAtLock = null;
 
     for (let t = 0; t <= durationMs; t += dt) {
@@ -296,21 +324,30 @@ const PAGE_SCRIPT = String.raw`
       const evalRes = evaluatePosture(frame.landmarks, frame.worldLandmarks, t);
       if (!evalRes) continue;
       lastEval = evalRes;
-      liveScore = liveScore === null ? evalRes.score : liveScore * 0.91 + evalRes.score * 0.09;
-      const rounded = Math.round(liveScore);
-      postureState = postureFromScore(postureState, rounded);
+      const cantJudge = Boolean(evalRes.cantJudge || evalRes.issue === "Can't judge");
+      if (cantJudge) sawCantJudge = true;
+      const scoredNow = evalRes.score;
+      if (scoredNow !== null && scoredNow !== undefined) {
+        liveScore = liveScore === null ? scoredNow : liveScore * 0.91 + scoredNow * 0.09;
+      }
+      const rounded = liveScore === null ? 0 : Math.round(liveScore);
+      if (!cantJudge) postureState = postureFromScore(postureState, rounded);
       if (evalRes.adjusting || evalRes.issue === 'Adjusting' || state.positionAdjusting) sawAdjusting = true;
       if (evalRes.lowConfidence) sawLowConfidence = true;
       if (evalRes.suggestRecalibrate) sawRecalibrateHint = true;
       if (state.lowConfidence) sawLowConfidence = true;
       if (state.suggestRecalibrate) sawRecalibrateHint = true;
-
+      const confidenceKey = cantJudge ? 'cant' : evalRes.lowConfidence ? 'low' : 'ok';
       if (tSec >= (spec.scoreFromSec || 4)) {
+        if (lastConfidence && lastConfidence !== confidenceKey) confidenceFlips += 1;
+        lastConfidence = confidenceKey;
         scoredFrames += 1;
-        scores.push(rounded);
-        minScore = Math.min(minScore, rounded);
-        maxScore = Math.max(maxScore, rounded);
-        if (rounded >= 80) alignedFrames += 1;
+        if (!cantJudge) {
+          scores.push(rounded);
+          minScore = Math.min(minScore, rounded);
+          maxScore = Math.max(maxScore, rounded);
+          if (rounded >= 80) alignedFrames += 1;
+        }
         issues[evalRes.issue] = (issues[evalRes.issue] || 0) + 1;
         const lab = evalRes.signals?.[0]?.label || '';
         labels[lab] = (labels[lab] || 0) + 1;
@@ -319,7 +356,10 @@ const PAGE_SCRIPT = String.raw`
       const sec = Math.floor(tSec);
       if (sec !== lastSecond) {
         lastSecond = sec;
-        if (postureState === 'slouch') {
+        const suppressAlert = Boolean(
+          lastEval?.lowConfidence || lastEval?.cantJudge || lastEval?.issue === "Can't judge" || state.lowConfidence
+        );
+        if (postureState === 'slouch' && !suppressAlert) {
           slouchStreakSec += 1;
           const cooldownPassed = (t - lastAlertAt) / 1000 >= state.alerts.cooldownSec;
           if (slouchStreakSec >= state.alerts.graceSec && cooldownPassed) {
@@ -348,11 +388,14 @@ const PAGE_SCRIPT = String.raw`
       alertCount,
       lastIssue: lastEval?.issue || null,
       lastLabel: lastEval?.signals?.[0]?.label || null,
-      lastScore: lastEval ? Math.round(lastEval.score) : null,
+      lastScore: lastEval && lastEval.score !== null && lastEval.score !== undefined ? Math.round(lastEval.score) : null,
+      lastCantJudge: Boolean(lastEval?.cantJudge || lastEval?.issue === "Can't judge"),
       issues,
       labels,
       sawAdjusting,
       sawLowConfidence,
+      sawCantJudge,
+      confidenceFlips,
       sawRecalibrateHint,
       hasBaseline: Boolean(state.baseline.front),
       depthBaseline: state.baseline.front?.localDepthGap ?? null,
@@ -530,9 +573,199 @@ const PAGE_SCRIPT = String.raw`
       }),
       expect: { maxAlerts: 0, minMeanScore: 85 },
     },
+    {
+      name: 'low_framing_upright_5min',
+      durationSec: 300,
+      seed: 201,
+      poseAt: () => ({
+        ...UPRIGHT,
+        shY: 0.945,
+        shW: 0.42,
+        shVis: 0.92,
+        hipY: 1.08,
+        hipVis: 0.05,
+      }),
+      expect: { maxAlerts: 0, minMeanScore: 85, minAlignedPct: 90, minEndScore: 80, requireNormalConfidence: true },
+    },
+    {
+      name: 'low_framing_quick_forward',
+      durationSec: 40,
+      seed: 211,
+      poseAt: (t) => ({
+        ...UPRIGHT,
+        shY: 0.94,
+        shW: 0.42,
+        shVis: 0.92,
+        hipY: 1.08,
+        hipVis: 0.05,
+        posFwd: t >= 12 ? 0.82 : 0.02,
+      }),
+      expect: { minAlerts: 1, maxEndScore: 70 },
+    },
+    {
+      name: 'low_framing_gradual_slouch',
+      durationSec: 160,
+      seed: 221,
+      scoreFromSec: 8,
+      poseAt: (t) => {
+        const start = 20;
+        const end = 150;
+        let posFwd = 0.02;
+        if (t > start) posFwd = 0.02 + Math.min(1, (t - start) / (end - start)) * 0.78;
+        return {
+          ...UPRIGHT,
+          shY: 0.95,
+          shW: 0.42,
+          shVis: 0.9,
+          hipY: 1.08,
+          hipVis: 0.05,
+          posFwd,
+        };
+      },
+      expect: { minAlerts: 1, maxEndScore: 70 },
+    },
+    {
+      name: 'low_framing_lean_in',
+      durationSec: 40,
+      seed: 231,
+      poseAt: (t) => ({
+        ...UPRIGHT,
+        shY: t >= 12 ? 0.955 : 0.94,
+        shW: t >= 12 ? 0.435 : 0.42,
+        shVis: 0.92,
+        hipY: 1.08,
+        hipVis: 0.05,
+        posFwd: t >= 12 ? 0.7 : 0.02,
+      }),
+      expect: { minAlerts: 1, maxEndScore: 72 },
+    },
+    {
+      name: 'shoulder_threshold_hover',
+      durationSec: 40,
+      seed: 241,
+      poseAt: (t) => ({
+        ...UPRIGHT,
+        shY: 0.9 + 0.018 * Math.sin(t * 7.5),
+        shW: 0.42,
+        shVis: 0.9,
+        hipY: 1.12,
+        hipVis: 0.04,
+      }),
+      expect: { maxAlerts: 0, maxConfidenceFlips: 1, minMeanScore: 80 },
+    },
+    {
+      name: 'shoulders_out_of_frame',
+      durationSec: 30,
+      seed: 251,
+      poseAt: () => ({
+        ...UPRIGHT,
+        shY: 1.06,
+        shW: 0.44,
+        shVis: 0.42,
+        hipY: 1.2,
+        hipVis: 0.02,
+      }),
+      expect: { maxAlerts: 0, requireCantJudge: true, forbidHighScore: true },
+    },
+    {
+      name: 'chair_move_low_framing',
+      durationSec: 40,
+      seed: 261,
+      poseAt: (t) => {
+        const moved = t >= 12;
+        const scale = moved ? 1.18 : 1;
+        return {
+          ...UPRIGHT,
+          shY: moved ? 0.96 : 0.93,
+          shW: 0.42 * scale,
+          shVis: 0.92,
+          hipY: 1.1,
+          hipVis: 0.04,
+        };
+      },
+      expect: { maxAlerts: 0, minEndScore: 80, requireAdjusting: true, requireNormalConfidence: true },
+    },
   ];
 
-  window.__runSyntheticSuite = () => cases.map(runCase);
+  function currentOutline(lm) {
+    if (typeof api.computeHeadOutline === 'function') return api.computeHeadOutline(lm, null);
+    const nose = lm[0];
+    const lEar = lm[7];
+    const rEar = lm[8];
+    const lEye = lm[2];
+    const rEye = lm[5];
+    const rx = Math.max(0.04, Math.abs(rEar.x - lEar.x) * 0.55);
+    const rotation = Math.atan2(rEye.y - lEye.y, rEye.x - lEye.x);
+    return {
+      cx: nose.x,
+      cy: nose.y - 0.008,
+      rx,
+      ry: rx * 1.22,
+      rotation,
+    };
+  }
+
+  function pointInOutline(pt, outline, pad = 1.04) {
+    const dx = pt.x - outline.cx;
+    const dy = pt.y - outline.cy;
+    const c = Math.cos(outline.rotation || 0);
+    const s = Math.sin(outline.rotation || 0);
+    const lx = dx * c + dy * s;
+    const ly = -dx * s + dy * c;
+    return (lx / (outline.rx * pad)) ** 2 + (ly / (outline.ry * pad)) ** 2 <= 1;
+  }
+
+  function runOutlineChecks() {
+    const rand = mulberry32(301);
+    const poses = [
+      { name: 'outline_upright', opts: { ...UPRIGHT, noise: 0 } },
+      { name: 'outline_turn_left', opts: { ...UPRIGHT, noise: 0, yaw: -0.35 } },
+      { name: 'outline_turn_right', opts: { ...UPRIGHT, noise: 0, yaw: 0.35 } },
+      { name: 'outline_tilted', opts: { ...UPRIGHT, noise: 0, roll: 0.22 } },
+      { name: 'outline_close', opts: { ...UPRIGHT, noise: 0, shW: 0.44, shY: 0.62 } },
+    ];
+    return poses.map((pose) => {
+      const frame = makeFrontFrame(pose.opts, rand);
+      const lm = frame.landmarks;
+      const outline = currentOutline(lm);
+      const earMid = { x: (lm[7].x + lm[8].x) / 2, y: (lm[7].y + lm[8].y) / 2 };
+      const eyeMid = { x: (lm[2].x + lm[5].x) / 2, y: (lm[2].y + lm[5].y) / 2 };
+      const mouthMid = { x: (lm[9].x + lm[10].x) / 2, y: (lm[9].y + lm[10].y) / 2 };
+      const eyeMouth = Math.hypot(mouthMid.x - eyeMid.x, mouthMid.y - eyeMid.y);
+      const upX = eyeMid.x - mouthMid.x;
+      const upY = eyeMid.y - mouthMid.y;
+      const upLen = Math.max(1e-6, Math.hypot(upX, upY));
+      const crown = {
+        x: eyeMid.x + (upX / upLen) * eyeMouth * 1.55,
+        y: eyeMid.y + (upY / upLen) * eyeMouth * 1.55,
+      };
+      const needed = [lm[2], lm[5], lm[7], lm[8], lm[9], lm[10], crown];
+      const missing = needed.filter((pt) => !pointInOutline(pt, outline)).length;
+      const earSpan = Math.hypot(lm[8].x - lm[7].x, lm[8].y - lm[7].y);
+      const centerOff = Math.hypot(outline.cx - earMid.x, outline.cy - earMid.y);
+      const centerFar = centerOff > earSpan * 0.32;
+      const failCount = missing + (centerFar ? 1 : 0);
+      return {
+        name: pose.name,
+        durationSec: 0,
+        meanScore: failCount === 0 ? 100 : 0,
+        minScore: failCount === 0 ? 100 : 0,
+        maxScore: 100,
+        alignedPct: failCount === 0 ? 100 : 0,
+        alertCount: 0,
+        lastIssue: failCount === 0 ? 'Aligned' : 'Outline miss',
+        lastLabel: failCount + ' outline checks failed',
+        lastScore: failCount === 0 ? 100 : 0,
+        outline,
+        missing: failCount,
+        centerFar,
+        centerOff,
+        expect: { requireOutlineEnclosure: true },
+      };
+    });
+  }
+
+  window.__runSyntheticSuite = () => cases.map(runCase).concat(runOutlineChecks());
 })();
 `;
 
@@ -568,6 +801,24 @@ function judge(result) {
     if (!aligned && !result.sawLowConfidence) {
       failures.push('cropped shoulders scored confidently without a low-confidence cue');
     }
+  }
+  if (exp.requireNormalConfidence && result.sawLowConfidence) {
+    failures.push('visible in-frame shoulders were marked low confidence');
+  }
+  if (exp.requireNormalConfidence && result.sawCantJudge) {
+    failures.push('visible in-frame shoulders were marked unable to judge');
+  }
+  if (exp.maxConfidenceFlips != null && (result.confidenceFlips || 0) > exp.maxConfidenceFlips) {
+    failures.push(`confidence flipped ${result.confidenceFlips} times`);
+  }
+  if (exp.requireCantJudge && !result.lastCantJudge) {
+    failures.push('out-of-frame shoulders did not show Can\'t judge');
+  }
+  if (exp.forbidHighScore && result.lastScore !== null && result.lastScore >= 80) {
+    failures.push(`can't-judge score stayed high at ${result.lastScore}`);
+  }
+  if (exp.requireOutlineEnclosure && (result.missing || 0) > 0) {
+    failures.push(`${result.missing} outline checks failed`);
   }
   return { pass: failures.length === 0, failures };
 }

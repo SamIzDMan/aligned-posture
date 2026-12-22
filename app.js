@@ -119,6 +119,11 @@ const state = {
   shiftMisses: 0,
   positionAdjusting: false,
   lowConfidence: false,
+  cantJudge: false,
+  shoulderTrackLevel: 'ok',
+  shoulderTrackPending: null,
+  shoulderTrackHold: 0,
+  headOutlineSmooth: null,
   suggestRecalibrate: false,
   cueSince: { z: null, ratio: null, depth: null },
   downwardPitchSince: null,
@@ -461,27 +466,117 @@ function currentDepthGap(nowMs) {
   return state.depthSmoothGap;
 }
 
-function shoulderTrackingQuality(lm) {
+function shoulderOutsideFrame(pt) {
+  return !pt || pt.x < 0 || pt.x > 1 || pt.y < 0 || pt.y > 1;
+}
+
+function rawShoulderTrackLevel(lm) {
   const lSh = lm?.[11];
   const rSh = lm?.[12];
-  if (!lSh || !rSh) return { low: true, reason: 'Shoulders not visible' };
+  if (!lSh || !rSh) return 'cant';
   const vis = Math.min(lSh.visibility ?? 0.9, rSh.visibility ?? 0.9);
-  const nearEdge =
-    lSh.y > 0.9 ||
-    rSh.y > 0.9 ||
-    lSh.x < 0.04 ||
-    rSh.x > 0.96 ||
-    lSh.y < 0.03 ||
-    rSh.y < 0.03;
-  if (vis < 0.55 || nearEdge) {
-    return {
-      low: true,
-      reason: nearEdge
-        ? 'Shoulders near the frame edge — tracking confidence is low'
-        : 'Shoulder tracking is weak — sit fully in frame',
-    };
+  const lOut = shoulderOutsideFrame(lSh);
+  const rOut = shoulderOutsideFrame(rSh);
+  if (vis < 0.35 || (lOut && rOut)) return 'cant';
+  if (vis < 0.55 || lOut || rOut) return 'partial';
+  return 'ok';
+}
+
+function shoulderTrackingQuality(lm) {
+  const raw = rawShoulderTrackLevel(lm);
+  if (state.shoulderTrackLevel === raw) {
+    state.shoulderTrackPending = null;
+    state.shoulderTrackHold = 0;
+  } else if (state.shoulderTrackPending === raw) {
+    state.shoulderTrackHold += 1;
+    if (state.shoulderTrackHold >= 8) {
+      state.shoulderTrackLevel = raw;
+      state.shoulderTrackPending = null;
+      state.shoulderTrackHold = 0;
+    }
+  } else {
+    state.shoulderTrackPending = raw;
+    state.shoulderTrackHold = 1;
   }
-  return { low: false, reason: '' };
+  const level = state.shoulderTrackLevel;
+  if (level === 'cant') {
+    return { level, low: true, cantJudge: true, reason: "Can't judge — shoulders are out of frame" };
+  }
+  if (level === 'partial') {
+    return { level, low: true, cantJudge: false, reason: 'Shoulder tracking is partly reduced' };
+  }
+  return { level: 'ok', low: false, cantJudge: false, reason: '' };
+}
+
+function computeHeadOutline(lm, prev = state.headOutlineSmooth) {
+  if (!lm?.[0] || !lm[7] || !lm[8]) return prev;
+  const lEye = lm[2];
+  const rEye = lm[5];
+  const lEar = lm[7];
+  const rEar = lm[8];
+  const lMouth = lm[9];
+  const rMouth = lm[10];
+  const eyesOk =
+    lEye &&
+    rEye &&
+    (lEye.visibility ?? 0.6) > EYE_VIS_MIN &&
+    (rEye.visibility ?? 0.6) > EYE_VIS_MIN;
+  const tiltA = eyesOk ? lEye : lEar;
+  const tiltB = eyesOk ? rEye : rEar;
+  const rotation = Math.atan2(tiltB.y - tiltA.y, tiltB.x - tiltA.x);
+  const earMid = { x: (lEar.x + rEar.x) / 2, y: (lEar.y + rEar.y) / 2 };
+  const eyeMid = eyesOk
+    ? { x: (lEye.x + rEye.x) / 2, y: (lEye.y + rEye.y) / 2 }
+    : earMid;
+  const mouthMid =
+    lMouth && rMouth
+      ? { x: (lMouth.x + rMouth.x) / 2, y: (lMouth.y + rMouth.y) / 2 }
+      : { x: lm[0].x, y: lm[0].y + 0.035 };
+  const earDist = Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y);
+  const eyeDist = eyesOk ? Math.hypot(rEye.x - lEye.x, rEye.y - lEye.y) : earDist * 0.48;
+  const eyeMouth = Math.max(0.02, Math.hypot(mouthMid.x - eyeMid.x, mouthMid.y - eyeMid.y));
+  const downX = mouthMid.x - eyeMid.x;
+  const downY = mouthMid.y - eyeMid.y;
+  const downLen = Math.max(1e-6, Math.hypot(downX, downY));
+  const ux = downX / downLen;
+  const uy = downY / downLen;
+  // Ear midpoint stays near the skull center when the head turns; shift down the
+  // face axis so the oval covers chin through the top of the head.
+  let cx = earMid.x + ux * eyeMouth * 0.28;
+  let cy = earMid.y + uy * eyeMouth * 0.28;
+  let rx = Math.max(earDist * 0.7, eyeDist * 1.45, (prev?.rx || 0) * 0.92, 0.045);
+  const crown = { x: eyeMid.x - ux * eyeMouth * 1.55, y: eyeMid.y - uy * eyeMouth * 1.55 };
+  const chin = { x: mouthMid.x + ux * eyeMouth * 0.85, y: mouthMid.y + uy * eyeMouth * 0.85 };
+  let ry = Math.max(
+    Math.hypot(crown.x - cx, crown.y - cy),
+    Math.hypot(chin.x - cx, chin.y - cy),
+    eyeMouth * 2.15,
+    (prev?.ry || 0) * 0.92
+  );
+
+  const enclose = (pt) => {
+    if (!pt) return;
+    const dx = pt.x - cx;
+    const dy = pt.y - cy;
+    const c = Math.cos(rotation);
+    const s = Math.sin(rotation);
+    const lx = dx * c + dy * s;
+    const ly = -dx * s + dy * c;
+    rx = Math.max(rx, Math.abs(lx) * 1.12);
+    ry = Math.max(ry, Math.abs(ly) * 1.12);
+  };
+  [lEye, rEye, lEar, rEar, lMouth, rMouth, crown, chin].forEach(enclose);
+
+  const next = { cx, cy, rx, ry, rotation };
+  if (!prev) return next;
+  const mix = (a, b) => a * 0.72 + b * 0.28;
+  return {
+    cx: mix(prev.cx, next.cx),
+    cy: mix(prev.cy, next.cy),
+    rx: mix(prev.rx, next.rx),
+    ry: mix(prev.ry, next.ry),
+    rotation: mix(prev.rotation, next.rotation),
+  };
 }
 
 // --- Chart.js Timeline ---
@@ -700,6 +795,11 @@ function clearPostureReference() {
   state.lastDepthResultAt = 0;
   state.positionAdjusting = false;
   state.lowConfidence = false;
+  state.cantJudge = false;
+  state.shoulderTrackLevel = 'ok';
+  state.shoulderTrackPending = null;
+  state.shoulderTrackHold = 0;
+  state.headOutlineSmooth = null;
   state.suggestRecalibrate = false;
   state.cueSince = { z: null, ratio: null, depth: null };
   state.pendingRecalibrate = state.autoAdapt ? state.pendingRecalibrate : true;
@@ -868,6 +968,8 @@ function updateViewBadges() {
   dom.hudCalibChip.textContent =
     state.source === 'idle'
       ? 'Auto-assess: Standby'
+      : state.cantJudge
+      ? "Can't judge"
       : state.positionAdjusting
       ? 'Adjusting to new position'
       : state.suggestRecalibrate
@@ -1404,6 +1506,7 @@ function evaluatePosture(lm, worldLm, nowMs) {
 
     const quality = shoulderTrackingQuality(lm);
     state.lowConfidence = quality.low;
+    state.cantJudge = quality.cantJudge;
 
     const isHeadTurned = detectHeadTurn(f, state.baseline.front);
     f.isHeadTurned = isHeadTurned;
@@ -1427,6 +1530,24 @@ function evaluatePosture(lm, worldLm, nowMs) {
       };
     }
 
+    if (quality.cantJudge) {
+      return {
+        score: null,
+        issue: "Can't judge",
+        cue: "Can't judge posture until the shoulders are back in frame.",
+        isForwardHead: false,
+        adjusting: false,
+        lowConfidence: true,
+        cantJudge: true,
+        suggestRecalibrate: state.suggestRecalibrate,
+        signals: [
+          { name: 'Forward Head', pct: 0, label: "Can't judge" },
+          { name: 'Head Elevation', pct: 0, label: "Can't judge" },
+          { name: 'Shoulders & Chest', pct: 0, label: "Can't judge" },
+        ],
+      };
+    }
+
     if (state.positionAdjusting) {
       return {
         score: 90,
@@ -1435,6 +1556,7 @@ function evaluatePosture(lm, worldLm, nowMs) {
         isForwardHead: false,
         adjusting: true,
         lowConfidence: quality.low,
+        cantJudge: false,
         suggestRecalibrate: state.suggestRecalibrate,
         signals: [
           { name: 'Forward Head', pct: 90, label: 'Adjusting' },
@@ -1484,7 +1606,7 @@ function evaluatePosture(lm, worldLm, nowMs) {
     const depthReadyToScore = f.localDepthGap !== null && base.localDepthGap !== null;
     const gapExcess = depthReadyToScore ? f.localDepthGap - base.localDepthGap : 0;
 
-    const zFwd = !quality.low && zExcess > zStart;
+    const zFwd = quality.level === 'ok' && zExcess > zStart;
     const ratioFwd = combined2D > ratioStart;
     const depthFwd = depthReadyToScore && gapExcess > depthStart;
 
@@ -1502,7 +1624,7 @@ function evaluatePosture(lm, worldLm, nowMs) {
 
     const agreeCount = (zFwd ? 1 : 0) + (ratioFwd ? 1 : 0) + (depthFwd ? 1 : 0);
     const largeRatio = combined2D > Math.max(0.09, 4.2 * ratioNoise) && ratioSustained;
-    const largeZ = zExcess > Math.max(3.6, 4.0 * zNoise) && zSustained && !quality.low;
+    const largeZ = zExcess > Math.max(3.6, 4.0 * zNoise) && zSustained && quality.level === 'ok';
     const largeDepth = gapExcess > Math.max(0.11, 4.0 * depthNoise) && depthSustained;
     const canScoreForward =
       agreeCount >= 2 || largeRatio || (largeZ && combined2D > ratioStart * 0.45) || (largeDepth && ratioFwd);
@@ -1548,8 +1670,8 @@ function evaluatePosture(lm, worldLm, nowMs) {
       forwardLabel = 'Reclined / Back';
     } else if (!depthReadyToScore && state.depthEnabled && state.depthReady) {
       forwardLabel = 'Depth learning';
-    } else if (quality.low) {
-      forwardLabel = 'Low confidence';
+    } else if (quality.level === 'partial') {
+      forwardLabel = 'Partial tracking';
     }
 
     const forwardScore = clamp(100 - forwardPenalty * 1.35, 5, 100);
@@ -1612,11 +1734,8 @@ function evaluatePosture(lm, worldLm, nowMs) {
       ? 'Glancing down — neck still stacked over shoulders.'
       : 'Posture aligned — head stacked over shoulders, chest open.';
 
-    if (quality.low) {
+    if (quality.level === 'partial' && score >= 70 && forwardPenalty < 18) {
       cue = quality.reason;
-      if (score >= 70 && forwardPenalty < 18) {
-        issue = 'Low confidence';
-      }
     }
     if (state.suggestRecalibrate && issue === 'Aligned') {
       cue = 'Position may have changed. Tap Recalibrate if you moved the chair or laptop lid.';
@@ -1657,15 +1776,14 @@ function evaluatePosture(lm, worldLm, nowMs) {
       : `-${Math.round(elevDrop * 100)}% drop`;
     const pitchSign = pitchDelta >= 0 ? '+' : '';
 
-    const reportedScore = quality.low ? Math.max(score, Math.min(score + 8, 86)) : score;
-
     return {
-      score: reportedScore,
+      score,
       issue,
       cue,
-      isForwardHead: forwardPenalty >= 15 && !quality.low,
+      isForwardHead: forwardPenalty >= 15,
       adjusting: false,
       lowConfidence: quality.low,
+      cantJudge: false,
       suggestRecalibrate: state.suggestRecalibrate,
       rollDelta,
       pitchDelta,
@@ -2119,14 +2237,25 @@ function renderStage(lm, evalResult) {
     drawEye(lEye, lEyeVisible);
     drawEye(rEye, rEyeVisible);
 
-    const rx = Math.max(26, Math.abs(rEar.x - lEar.x) * 0.55);
-    const ry = rx * 1.22;
-    const headCx = nose.x;
-    const headCy = nose.y - 4;
     const overlayOnly = !(state.source === 'demo' || state.skeletonOnly);
-    const tiltA = lEyeVisible && rEyeVisible && lEye && rEye ? lEye : lEar;
-    const tiltB = lEyeVisible && rEyeVisible && lEye && rEye ? rEye : rEar;
-    const headRollRad = Math.atan2(tiltB.y - tiltA.y, tiltB.x - tiltA.x);
+    const drawLm = lm.map((pt) => {
+      if (!pt) return pt;
+      const px = toPx(pt);
+      return { x: px.x, y: px.y, visibility: pt.visibility };
+    });
+    const outline = computeHeadOutline(drawLm, state.headOutlineSmooth) || {
+      cx: nose.x,
+      cy: nose.y,
+      rx: 36,
+      ry: 46,
+      rotation: 0,
+    };
+    state.headOutlineSmooth = outline;
+    const headCx = outline.cx;
+    const headCy = outline.cy;
+    const rx = outline.rx;
+    const ry = outline.ry;
+    const headRollRad = outline.rotation;
 
     ctx.save();
     ctx.strokeStyle = evalResult?.isForwardHead
@@ -2141,24 +2270,19 @@ function renderStage(lm, evalResult) {
     ctx.restore();
 
     if (state.source === 'demo' || state.skeletonOnly) {
-      const shSpanPx = Math.max(8, Math.hypot(rSh.x - lSh.x, rSh.y - lSh.y));
-      const baseRatio = state.baseline.front?.headToShoulderRatio ?? 0.41;
-      const baseRx = Math.max(22, baseRatio * shSpanPx * 0.55);
-      const baseRy = baseRx * 1.22;
-
       ctx.save();
       ctx.setLineDash([4, 5]);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.ellipse(headCx, headCy, baseRx, baseRy, 0, 0, Math.PI * 2);
+      ctx.ellipse(headCx, headCy, rx, ry, headRollRad, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
 
       const pitchDelta = evalResult?.pitchDelta ?? 0;
       const barH = Math.max(36, ry * 1.35);
       const barW = 5;
-      const barX = headCx + Math.max(rx, baseRx) + 12;
+      const barX = headCx + rx + 12;
       const barY = headCy - barH / 2;
       ctx.save();
       ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
@@ -2213,6 +2337,41 @@ function smoothLandmarks(raw, prev, alpha = 0.28) {
 function updateMetricsUI(evalResult, nowMs = performance.now()) {
   if (!evalResult) return;
 
+  if (evalResult.cantJudge || evalResult.score === null) {
+    state.liveScore = null;
+    state.postureState = 'idle';
+    state.primaryIssue = evalResult.issue;
+    state.signals = evalResult.signals;
+    state.cantJudge = true;
+    if (nowMs - state.lastUiUpdateAt < 165) return;
+    state.lastUiUpdateAt = nowMs;
+    dom.scoreRingArc.style.strokeDashoffset = String(RING_CIRCUMFERENCE);
+    dom.scoreRingArc.style.stroke = 'var(--color-text-muted)';
+    dom.liveScoreNum.textContent = '--';
+    dom.liveScoreHeadline.textContent = "Can't judge";
+    dom.liveScoreTip.textContent = evalResult.cue;
+    dom.hudDot.className = 'hud-dot idle';
+    dom.hudStatusText.textContent = "Can't judge";
+    dom.stageCueBanner.classList.add('hidden');
+    dom.hudCalibChip.textContent = "Can't judge";
+    evalResult.signals.forEach((sig, i) => {
+      const refs = [
+        [dom.sig1Name, dom.sig1Val, dom.sig1Bar],
+        [dom.sig2Name, dom.sig2Val, dom.sig2Bar],
+        [dom.sig3Name, dom.sig3Val, dom.sig3Bar],
+      ];
+      const [nEl, vEl, bEl] = refs[i];
+      nEl.textContent = sig.name;
+      vEl.textContent = sig.label;
+      bEl.style.width = '0%';
+      bEl.style.backgroundColor = 'var(--color-text-muted)';
+    });
+    dom.kpiStateBadge.className = 'status-badge idle';
+    dom.kpiStateBadge.textContent = "Can't judge";
+    return;
+  }
+
+  state.cantJudge = false;
   state.liveScore =
     state.liveScore === null
       ? evalResult.score
@@ -2267,7 +2426,8 @@ function updateMetricsUI(evalResult, nowMs = performance.now()) {
     state.source === 'demo' ? `Demo (${viewTag}) • ${rounded}/100` : `Live (${viewTag}) • ${rounded}/100`;
 
   dom.stageCueBanner.classList.remove('hidden', 'drift', 'slouch');
-  if (pState !== 'aligned') dom.stageCueBanner.classList.add(pState);
+  if (pState !== 'aligned' && !evalResult.cantJudge) dom.stageCueBanner.classList.add(pState);
+  else if (pState === 'aligned') dom.stageCueBanner.classList.add('hidden');
   dom.stageCueText.textContent = evalResult.cue;
 
   if (pState === 'slouch' && state.slouchStreakSec > 0.5) {
@@ -3262,5 +3422,7 @@ window.addEventListener('DOMContentLoaded', () => {
     detectHeadTurn,
     ingestDepthGap,
     currentDepthGap,
+    computeHeadOutline,
+    shoulderTrackingQuality,
   };
 });

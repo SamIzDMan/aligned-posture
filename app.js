@@ -547,7 +547,7 @@ function computeHeadOutline(lm, prev = state.headOutlineSmooth) {
   let leftEar = lEar;
   let rightEar = rEar;
   if (lEarOk !== rEarOk && eyesOk) {
-    const span = Math.max(eyeDist * 2.32, Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y) * 0.72);
+    const span = Math.max(eyeDist * 1.75, Math.hypot(rEar.x - lEar.x, rEar.y - lEar.y) * 0.72);
     if (rEarOk) leftEar = { x: rEar.x - sideX * span, y: rEar.y - sideY * span, visibility: 0.4 };
     else rightEar = { x: lEar.x + sideX * span, y: lEar.y + sideY * span, visibility: 0.4 };
   }
@@ -561,14 +561,17 @@ function computeHeadOutline(lm, prev = state.headOutlineSmooth) {
   const uy = downY / downLen;
   // Crown and chin set the vertical span. The center is midway between them,
   // then shifted onto the ear midpoint so a turn does not follow the nose.
-  const crown = { x: eyeMid.x - ux * eyeMouth * 1.62, y: eyeMid.y - uy * eyeMouth * 1.62 };
-  const chin = { x: mouthMid.x + ux * eyeMouth * 0.73, y: mouthMid.y + uy * eyeMouth * 0.73 };
+  const crown = { x: eyeMid.x - ux * eyeMouth * 2.0, y: eyeMid.y - uy * eyeMouth * 2.0 };
+  const chin = { x: mouthMid.x + ux * eyeMouth * 0.82, y: mouthMid.y + uy * eyeMouth * 0.82 };
   let cx = (crown.x + chin.x) / 2;
   let cy = (crown.y + chin.y) / 2;
-  const lateral = (earMid.x - cx) * sideX + (earMid.y - cy) * sideY;
+  // When the head turns, the skull extends away from the nose.
+  const noseOff = (earMid.x - lm[0].x) * sideX + (earMid.y - lm[0].y) * sideY;
+  const back = Math.max(-earDist * 0.12, Math.min(earDist * 0.12, noseOff * 0.7));
+  const lateral = (earMid.x - cx) * sideX + (earMid.y - cy) * sideY + back;
   cx += sideX * lateral;
   cy += sideY * lateral;
-  let rx = Math.max(earDist * 0.54, (prev?.rx || 0) * 0.94);
+  let rx = Math.max(earDist * 0.68, (prev?.rx || 0) * 0.94);
   let ry = Math.max(
     Math.hypot(crown.x - cx, crown.y - cy),
     Math.hypot(chin.x - cx, chin.y - cy),

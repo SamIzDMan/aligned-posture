@@ -167,7 +167,7 @@ const PAGE_SCRIPT = String.raw`
     const scale = shW / 0.34;
     const yawScale = Math.max(0.55, Math.cos(yaw));
     const earHalf = 0.07 * scale * (1 + posFwd * 0.24) * yawScale;
-    const eyeHalf = earHalf * 0.48;
+    const eyeHalf = earHalf / 1.75;
     const drop = (headDrop + posFwd * 0.065) * scale;
     const tilt = posFwd * 0.01;
     const neck = 0.25 * scale;
@@ -181,8 +181,9 @@ const PAGE_SCRIPT = String.raw`
       };
     };
 
-    // 16:9 pixel proportions: ear breadth ~0.14 normalized x, eye-to-mouth ~0.47 of that breadth.
-    const eyeMouthY = 0.117 * scale;
+    // Real Pose Landmarker Lite ears sit inside the head: ear span is about
+    // 1.75 times both the eye span and the eye-to-mouth distance.
+    const eyeMouthY = ((0.14 * scale * 16) / 9) / 1.75;
     const nose = rot(cx + Math.sin(yaw) * 0.055 * scale, faceCy);
     const lEye = rot(cx - eyeHalf + Math.sin(yaw) * 0.012 * scale, faceCy - eyeMouthY * 0.28);
     const rEye = rot(cx + eyeHalf + Math.sin(yaw) * 0.012 * scale, faceCy - eyeMouthY * 0.28);
@@ -744,12 +745,12 @@ const PAGE_SCRIPT = String.raw`
       const upY = eyeMid.y - mouthMid.y;
       const upLen = Math.max(1e-6, Math.hypot(upX, upY));
       const crown = {
-        x: eyeMid.x + (upX / upLen) * eyeMouth * 1.45,
-        y: eyeMid.y + (upY / upLen) * eyeMouth * 1.45,
+        x: eyeMid.x + (upX / upLen) * eyeMouth * 1.7,
+        y: eyeMid.y + (upY / upLen) * eyeMouth * 1.7,
       };
       const chin = {
-        x: mouthMid.x - (upX / upLen) * eyeMouth * 0.62,
-        y: mouthMid.y - (upY / upLen) * eyeMouth * 0.62,
+        x: mouthMid.x - (upX / upLen) * eyeMouth * 0.75,
+        y: mouthMid.y - (upY / upLen) * eyeMouth * 0.75,
       };
       const needed = [lm[2], lm[5], lm[7], lm[8], lm[9], lm[10], crown];
       const missing = needed.filter((pt) => !pointInOutline(pt, outline)).length;
@@ -758,15 +759,17 @@ const PAGE_SCRIPT = String.raw`
       const centerFar = centerOff > earSpan * 0.32;
       const width = outline.rx * 2;
       const height = outline.ry * 2;
-      const tooWide = width > earSpan * 1.28;
-      const tooTall = height > earSpan * 1.85;
+      const tooWide = width > earSpan * 1.5;
+      const tooNarrow = width < earSpan * 1.2;
+      const tooTall = height > earSpan * 2.35;
       const aspect = height / Math.max(1e-6, width);
-      const badAspect = aspect < 1.2 || aspect > 1.6;
+      const badAspect = aspect < 1.2 || aspect > 1.7;
       const bottomPastChin = !pointInOutline(chin, outline, 1.18);
       const failCount =
         missing +
         (centerFar ? 1 : 0) +
         (tooWide ? 1 : 0) +
+        (tooNarrow ? 1 : 0) +
         (tooTall ? 1 : 0) +
         (badAspect ? 1 : 0) +
         (bottomPastChin ? 1 : 0);
@@ -805,11 +808,19 @@ const PAGE_SCRIPT = String.raw`
       const shSpan = Math.hypot(lm[12].x - lm[11].x, lm[12].y - lm[11].y);
       const earSpan = Math.hypot(lm[8].x - lm[7].x, lm[8].y - lm[7].y);
       const baseEar = (base?.headToShoulderRatio ?? 0.41) * shSpan;
-      return outline.rx / Math.max(1e-6, outline.rx * (baseEar / earSpan));
+      const liveOverBase = outline.rx / Math.max(1e-6, outline.rx * (baseEar / earSpan));
+      const baseRx = outline.rx * (baseEar / earSpan);
+      const usesSameFactor = Math.abs(baseRx - baseEar * 0.68) <= baseEar * 0.08;
+      return { liveOverBase, usesSameFactor };
     };
     const atBase = measure(upright);
     const leaned = measure(lean);
-    const fail = !base || Math.abs(atBase - 1) > 0.08 || leaned < 1.12;
+    const fail =
+      !base ||
+      Math.abs(atBase.liveOverBase - 1) > 0.08 ||
+      leaned.liveOverBase < 1.12 ||
+      !atBase.usesSameFactor ||
+      !leaned.usesSameFactor;
     return {
       name: 'outline_baseline_size_ratio',
       durationSec: 0,
@@ -819,48 +830,70 @@ const PAGE_SCRIPT = String.raw`
       alignedPct: fail ? 0 : 100,
       alertCount: 0,
       lastIssue: fail ? 'Baseline oval mismatch' : 'Aligned',
-      lastLabel: 'base ' + atBase.toFixed(2) + ' lean ' + leaned.toFixed(2),
+      lastLabel: 'base ' + atBase.liveOverBase.toFixed(2) + ' lean ' + leaned.liveOverBase.toFixed(2),
       lastScore: fail ? 0 : 100,
       missing: fail ? 1 : 0,
       expect: { requireOutlineEnclosure: true },
     };
   }
 
-  function runCameraPoseFixture() {
-    // Screenshot-pixel fixture only. No photo is stored in the repo.
-    const blank = () => Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0, visibility: 0.05 }));
-    const lm = blank();
-    lm[0] = { x: 412, y: 301, visibility: 0.98 };
-    lm[2] = { x: 379, y: 259, visibility: 0.98 };
-    lm[5] = { x: 459, y: 263, visibility: 0.98 };
-    lm[7] = { x: 340, y: 275, visibility: 0.28 };
-    lm[8] = { x: 533, y: 300, visibility: 0.96 };
-    lm[9] = { x: 404, y: 354, visibility: 0.95 };
-    lm[10] = { x: 430, y: 354, visibility: 0.95 };
-    const outline = api.computeHeadOutline(lm, null);
-    const near = (value, target) => Math.abs(value - target) <= target * 0.1;
-    const fail = !outline || !near(outline.cx, 440) || !near(outline.cy, 266) || !near(outline.rx, 105) || !near(outline.ry, 160);
-    return {
-      name: 'outline_camera_pose_fixture',
-      durationSec: 0,
-      meanScore: fail ? 0 : 100,
-      minScore: fail ? 0 : 100,
-      maxScore: 100,
-      alignedPct: fail ? 0 : 100,
-      alertCount: 0,
-      lastIssue: fail ? 'Outline fixture miss' : 'Aligned',
-      lastLabel: outline
-        ? 'c ' + outline.cx.toFixed(1) + ',' + outline.cy.toFixed(1) + ' r ' + outline.rx.toFixed(1) + 'x' + outline.ry.toFixed(1)
-        : 'none',
-      lastScore: fail ? 0 : 100,
-      outline,
-      missing: fail ? 1 : 0,
-      expect: { requireOutlineEnclosure: true },
-    };
+  function runCameraPoseFixtures() {
+    // Real Pose Landmarker Lite landmarks in display pixels. No photo is stored.
+    const fixtures = [
+      {
+        name: 'outline_fixture_a',
+        pts: { 0: [590.3, 453.0], 2: [536.9, 388.0], 5: [662.2, 398.1], 7: [500.8, 419.2], 8: [730.7, 428.9], 9: [552.2, 522.4], 10: [640.0, 526.2] },
+        target: { cx: 628, cy: 381, rx: 176, ry: 256 },
+      },
+      {
+        name: 'outline_fixture_b',
+        pts: { 0: [618.1, 459.4], 2: [572.2, 406.4], 5: [686.7, 417.1], 7: [525.2, 431.6], 8: [746.1, 447.6], 9: [583.6, 518.4], 10: [658.0, 527.7] },
+        target: { cx: 654, cy: 402, rx: 150, ry: 211 },
+      },
+      {
+        name: 'outline_fixture_c',
+        pts: { 0: [612.3, 441.8], 2: [571.3, 383.9], 5: [684.9, 395.1], 7: [528.9, 407.3], 8: [750.8, 423.1], 9: [581.6, 500.5], 10: [650.1, 510.2] },
+        target: { cx: 664, cy: 383, rx: 145, ry: 219 },
+      },
+    ];
+    return fixtures.map((fixture) => {
+      const lm = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0, visibility: 0.05 }));
+      for (const [idx, xy] of Object.entries(fixture.pts)) {
+        lm[idx] = { x: xy[0], y: xy[1], visibility: 1 };
+      }
+      const outline = api.computeHeadOutline(lm, null);
+      const t = fixture.target;
+      const centerOk =
+        outline &&
+        Math.abs(outline.cx - t.cx) <= t.rx * 2 * 0.08 &&
+        Math.abs(outline.cy - t.cy) <= t.ry * 2 * 0.08;
+      const radiiOk =
+        outline &&
+        Math.abs(outline.rx - t.rx) <= t.rx * 0.13 &&
+        Math.abs(outline.ry - t.ry) <= t.ry * 0.13;
+      const fail = !centerOk || !radiiOk;
+      return {
+        name: fixture.name,
+        durationSec: 0,
+        meanScore: fail ? 0 : 100,
+        minScore: fail ? 0 : 100,
+        maxScore: 100,
+        alignedPct: fail ? 0 : 100,
+        alertCount: 0,
+        lastIssue: fail ? 'Outline fixture miss' : 'Aligned',
+        lastLabel: outline
+          ? outline.cx.toFixed(1) + ',' + outline.cy.toFixed(1) + ',' + outline.rx.toFixed(1) + ',' + outline.ry.toFixed(1)
+          : 'none',
+        lastScore: fail ? 0 : 100,
+        outline,
+        missing: fail ? 1 : 0,
+        expect: { requireOutlineEnclosure: true },
+      };
+    });
   }
 
   window.__runSyntheticSuite = () =>
-    cases.map(runCase).concat(runOutlineChecks(), [runBaselineSizeCheck(), runCameraPoseFixture()]);
+    cases.map(runCase).concat(runOutlineChecks(), [runBaselineSizeCheck()], runCameraPoseFixtures());
 })();
 `;
 

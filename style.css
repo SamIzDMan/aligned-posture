@@ -702,6 +702,12 @@
   border-color: var(--color-primary-border);
 }
 
+.pill-btn.needs-attention {
+  background: var(--color-drift-soft);
+  color: var(--color-text);
+  border-color: var(--color-drift);
+}
+
 /* Right Column — Live Score & Signals */
 .side-stack {
   display: flex;
